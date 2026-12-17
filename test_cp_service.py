@@ -1,0 +1,332 @@
+#!/usr/bin/env python3
+"""Host tests for the CarPlay service (apps/carplay/cp_service.py; spec 80 section 10, spec 30 section 10).
+
+    python3 apps/carplay/test_cp_service.py                 all (service children under this Python)
+    CP_TEST_PY=python2.7 python3 apps/carplay/test_cp_service.py    the children under Python 2
+
+1. Pure parts: the options (CARPLAY_ON_PLUG, WARM_AT_BOOT; the card's Documents copy wins), the port check
+   on a fake sysfs (only the console port 1-1 counts, vendor 05ac), the plug-in decisions (PlugWatch: a
+   plug-in opens; a phone already there at a restart, or coming back while / right after the engine ran, does
+   not), the bounded log.
+2. The real bin/carplay-service -> cp_service.py on a real fd-3 socketpair, this test playing the launcher:
+   both options 0 = exit 0 at once with no line and no file (so the launcher does not restart it); the
+   phone plugged in = "open" (+ the log written inside an rw ... ro window); a busy answer is logged, not
+   retried in a loop; a restarted service with the phone there opens nothing; quit = exit 0; WARM_AT_BOOT
+   alone logs "not supported yet" and exits 0.
+Exit 0 = all pass.
+"""
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import cp_service as S  # noqa: E402
+
+RESULTS = {'pass': 0, 'fail': 0}
+PY = os.environ.get('CP_TEST_PY') or sys.executable
+
+
+def check(name, cond, detail=''):
+    if cond:
+        RESULTS['pass'] += 1
+        print('ok   %s' % name)
+    else:
+        RESULTS['fail'] += 1
+        print('FAIL %s %s' % (name, detail))
+
+
+def write(path, text):
+    d = os.path.dirname(path)
+    if not os.path.isdir(d):
+        os.makedirs(d)
+    open(path, 'w').write(text)
+
+
+def plug(usb, name, vendor='05ac'):
+    write(os.path.join(usb, name, 'idVendor'), vendor + '\n')
+
+
+def unplug(usb, name):
+    shutil.rmtree(os.path.join(usb, name), ignore_errors=True)
+
+
+# ------------------------------------------------------------------ 1. pure parts
+def test_pure(tmp):
+    app = os.path.join(tmp, 'app')
+    data = os.path.join(tmp, 'Documents', 'carplay')
+    write(os.path.join(app, 'data', 'config.txt'), 'CARPLAY_ON_PLUG=0\nWARM_AT_BOOT=0\n')
+    cfg = S.load_config(app, data)
+    check('options: defaults off', cfg['CARPLAY_ON_PLUG'] == 0 and cfg['WARM_AT_BOOT'] == 0)
+    write(os.path.join(data, 'config.txt'), 'CARPLAY_ON_PLUG=1\nWARM_AT_BOOT=7\n')
+    notes = []
+    cfg = S.load_config(app, data, notes)
+    check('options: the Documents copy wins', cfg['CARPLAY_ON_PLUG'] == 1)
+    check('options: a bad value keeps the default, with a note',
+          cfg['WARM_AT_BOOT'] == 0 and any(['WARM_AT_BOOT' in n for n in notes]), repr(notes))
+    check('options: no file at all = defaults', S.load_config(os.path.join(tmp, 'none'), '')['CARPLAY_ON_PLUG'] == 0)
+    shipped = open(os.path.join(HERE, 'config.txt')).read()
+    cfg = S.P.parse_config(shipped)
+    check('options: the shipped config.txt has both, off', cfg['CARPLAY_ON_PLUG'] == 0 and cfg['WARM_AT_BOOT'] == 0)
+
+    usb = os.path.join(tmp, 'usb')
+    os.makedirs(usb)
+    check('port: empty bus', not S.phone_on_port(usb))
+    check('port: no sysfs at all', not S.phone_on_port(os.path.join(tmp, 'nosys')))
+    plug(usb, '2-2')
+    plug(usb, '1-1:1.0')
+    check('port: an iPhone on another port does not count', not S.phone_on_port(usb))
+    plug(usb, '1-1', '0781')
+    check('port: a USB stick on the console port does not count', not S.phone_on_port(usb))
+    plug(usb, '1-1')
+    check('port: an iPhone on 1-1 counts', S.phone_on_port(usb))
+    unplug(usb, '1-1')
+    plug(usb, '1-1.2', '05AC')
+    check('port: an iPhone behind a hub on 1-1 counts', S.phone_on_port(usb))
+    plug(usb, '1-10')
+    unplug(usb, '1-1.2')
+    check('port: 1-10 is not 1-1', not S.phone_on_port(usb))
+
+    w = S.PlugWatch(restarted=False, quiet_s=10)
+    check('watch: nothing there', w.step(False, False, 0) is None)
+    check('watch: plug-in opens', (w.step(True, False, 1) or ('',))[0] == 'open')
+    check('watch: still there = nothing more', w.step(True, False, 2) is None)
+    check('watch: the engine takes the phone (role switch)', (w.step(False, True, 3) or ('',))[0] == 'note')
+    check('watch: back while the engine runs: no open', (w.step(True, True, 60) or ('',))[0] == 'note')
+    w.step(False, True, 61)
+    check('watch: back 9 s after the engine ended (Stop CarPlay): no open',
+          (w.step(True, False, 70) or ('',))[0] == 'note')
+    w.step(False, False, 80)
+    check('watch: a real plug-in later opens again', (w.step(True, False, 95) or ('',))[0] == 'open')
+    w = S.PlugWatch(restarted=False)
+    check('watch: phone there at the first start (boot) opens', (w.step(True, False, 0) or ('',))[0] == 'open')
+    w = S.PlugWatch(restarted=True)
+    check('watch: phone there at a restart: no open', (w.step(True, False, 0) or ('',))[0] == 'note')
+    check('watch: ... and no open on the next look', w.step(True, False, 1) is None)
+
+    lg = S.SvcLog(os.path.join(tmp, 'logdir'))
+    for i in range(S.LOG_KEEP + 5):
+        lg.add('line %d' % i)
+    check('log: bounded in memory', len(lg.pending) == S.LOG_KEEP and lg.dropped == 5)
+    check('log: written', lg.write() and lg.pending == [])
+    text = open(os.path.join(tmp, 'logdir', 'service.log')).read()
+    check('log: the drop is noted', '5 older lines were dropped' in text and 'line 204' in text)
+    write(os.path.join(tmp, 'logdir', 'service.log'), 'x' * (S.LOG_CAP + 1))
+    lg.add('after cap')
+    lg.write()
+    check('log: rotated at the cap', os.path.exists(os.path.join(tmp, 'logdir', 'service.log.1')) and
+          os.path.getsize(os.path.join(tmp, 'logdir', 'service.log')) < 1000)
+
+
+# ------------------------------------------------------------------ 2. the real service, we are the launcher
+class Launcher(object):
+    def __init__(self, tmp, cfg_text, run=1, docs_cfg=None, env_extra=None):
+        self.tmp = tmp
+        self.app = os.path.join(tmp, 'card', 'g80apps', 'carplay')
+        self.data = os.path.join(tmp, 'card', 'Documents', 'carplay')
+        self.usb = os.path.join(tmp, 'usb')
+        if not os.path.isdir(self.usb):
+            os.makedirs(self.usb)
+        os.makedirs(os.path.join(self.app, 'bin'))
+        os.makedirs(os.path.join(self.app, 'lib'))
+        shutil.copy(os.path.join(HERE, 'carplay_service.sh'), os.path.join(self.app, 'bin', 'carplay-service'))
+        for f in ('cp_service.py', 'cp_proto.py'):
+            shutil.copy(os.path.join(HERE, f), os.path.join(self.app, 'lib', f))
+        write(os.path.join(self.app, 'data', 'config.txt'), cfg_text)
+        if docs_cfg is not None:
+            write(os.path.join(self.data, 'config.txt'), docs_cfg)
+        a, b = socket.socketpair()
+        env = dict(os.environ)
+        env.update({'G80_APP_DIR': self.app, 'G80_DATA_DIR': self.data, 'G80_SERVICE': '1',
+                    'G80_SERVICE_RUN': str(run), 'CP_PYTHON': PY, 'CP_USB_ROOT': self.usb,
+                    'CP_ENGINE_PID': os.path.join(tmp, 'engine.pid'), 'CP_SVC_POLL': '0.1', 'CP_SVC_QUIET': '1'})
+        env.update(env_extra or {})
+        fd = b.fileno()
+
+        def child():
+            os.dup2(fd, 3)
+            os.chdir('/')
+        self.err = open(os.path.join(tmp, 'stderr.txt'), 'w')
+        self.p = subprocess.Popen(['/bin/sh', os.path.join(self.app, 'bin', 'carplay-service')], env=env,
+                                  preexec_fn=child, pass_fds=(3,), stdout=self.err, stderr=self.err)
+        b.close()
+        self.sock = a
+        self.sock.settimeout(0.1)
+        self.buf = b''
+        self.got = []
+        self.send('hello g80svc/1 %d' % run)
+
+    def send(self, line):
+        try:
+            self.sock.sendall((line + '\n').encode())
+        except socket.error:
+            pass
+
+    def read(self, timeout):
+        end = time.time() + timeout
+        while time.time() < end:
+            if b'\n' in self.buf:
+                line, self.buf = self.buf.split(b'\n', 1)
+                line = line.decode()
+                self.got.append(line)
+                return line
+            try:
+                data = self.sock.recv(4096)
+            except socket.timeout:
+                continue
+            except socket.error:
+                return None
+            if not data:
+                return None
+            self.buf += data
+        return None
+
+    def serve(self, answers, timeout):
+        """Answer requests for timeout s: answers = {request: reply}; rw/ro always granted."""
+        end = time.time() + timeout
+        while time.time() < end:
+            line = self.read(end - time.time())
+            if line is None:
+                continue
+            if line == 'rw':
+                self.send('rw-ok')
+            elif line == 'ro':
+                self.send('ro-ok')
+            elif line in answers:
+                self.send(answers[line])
+
+    def wait_exit(self, timeout):
+        end = time.time() + timeout
+        while time.time() < end and self.p.poll() is None:
+            self.serve({}, 0.1)
+        return self.p.poll()
+
+    def done(self):
+        if self.p.poll() is None:
+            self.p.kill()
+            self.p.wait()
+        self.sock.close()
+        self.err.close()
+
+    def log(self):
+        try:
+            return open(os.path.join(self.data, 'service.log')).read()
+        except IOError:
+            return ''
+
+
+def test_live(base):
+    # both options 0: nothing at all, exit 0 (the launcher does not restart an exit 0)
+    t = tempfile.mkdtemp(dir=base)
+    L = Launcher(t, 'CARPLAY_ON_PLUG=0\nWARM_AT_BOOT=0\n')
+    rc = L.wait_exit(10)
+    check('off: exit 0 at once', rc == 0, 'rc=%r stderr=%s' % (rc, open(os.path.join(t, 'stderr.txt')).read()))
+    check('off: not one line to the launcher', L.got == [], repr(L.got))
+    check('off: no file written', not os.path.exists(L.data), repr(os.listdir(os.path.dirname(L.data))
+                                                                  if os.path.isdir(os.path.dirname(L.data)) else ''))
+    L.done()
+
+    # WARM_AT_BOOT alone: logged as not supported, exit 0
+    t = tempfile.mkdtemp(dir=base)
+    L = Launcher(t, 'WARM_AT_BOOT=1\n')
+    rc = L.wait_exit(10)
+    check('warm: exit 0', rc == 0, 'rc=%r' % rc)
+    check('warm: asked rw then ro for its log', L.got == ['rw', 'ro'], repr(L.got))
+    check('warm: "not supported yet" logged', 'WARM_AT_BOOT: not supported yet' in L.log(), L.log())
+    L.done()
+
+    # CARPLAY_ON_PLUG=1 (from the Documents copy): plug-in = open; busy logged, not looped; quit = exit 0
+    t = tempfile.mkdtemp(dir=base)
+    L = Launcher(t, 'CARPLAY_ON_PLUG=0\n', docs_cfg='CARPLAY_ON_PLUG=1\n')
+    L.serve({}, 1.0)
+    check('plug: nothing asked without a phone', 'open' not in L.got, repr(L.got))
+    check('plug: the start was logged inside rw ... ro', L.got[:2] == ['rw', 'ro'] and
+          'watching the console port 1-1' in L.log(), repr(L.got))
+    plug(L.usb, '2-2')
+    L.serve({'open': 'ok opened'}, 0.6)
+    check('plug: an iPhone on another port opens nothing', 'open' not in L.got, repr(L.got))
+    plug(L.usb, '1-1')
+    L.serve({'open': 'ok opened'}, 1.0)
+    check('plug: iPhone on 1-1 = one open', L.got.count('open') == 1, repr(L.got))
+    L.serve({'open': 'ok opened'}, 6.0)
+    check('plug: still one open while it stays plugged in', L.got.count('open') == 1, repr(L.got))
+    check('plug: logged', 'iPhone plugged in: asked to open CarPlay: ok opened' in L.log(), L.log())
+    # the engine takes the port (role switch), then it ends and the phone is back: not a plug-in
+    write(os.path.join(t, 'engine.pid'), '%d\n' % os.getpid())
+    unplug(L.usb, '1-1')
+    L.serve({'open': 'ok opened'}, 0.5)
+    plug(L.usb, '1-1')
+    L.serve({'open': 'ok opened'}, 0.5)
+    os.remove(os.path.join(t, 'engine.pid'))
+    unplug(L.usb, '1-1')
+    L.serve({'open': 'ok opened'}, 0.3)
+    plug(L.usb, '1-1')
+    L.serve({'open': 'ok opened'}, 0.5)
+    check('plug: back during / right after the engine: no open', L.got.count('open') == 1, repr(L.got))
+    # a real unplug + plug-in later, while another app is open: busy, logged, not asked again in a loop
+    unplug(L.usb, '1-1')
+    L.serve({}, 1.5)
+    plug(L.usb, '1-1')
+    L.serve({'open': 'busy app durak'}, 4.0)
+    check('plug: busy = asked once, dropped', L.got.count('open') == 2, repr(L.got))
+    L.serve({}, 6.0)
+    check('plug: busy logged', 'asked to open CarPlay: busy app durak' in L.log(), L.log())
+    # a transient busy (too soon) is asked again, a bounded number of times
+    unplug(L.usb, '1-1')
+    L.serve({}, 1.5)
+    n0 = L.got.count('open')
+    plug(L.usb, '1-1')
+    L.serve({'open': 'busy too-soon'}, 12.0)
+    check('plug: too-soon asked again at most twice', L.got.count('open') - n0 == 1 + S.OPEN_RETRIES,
+          repr(L.got[-12:]))
+    L.send('quit')
+    rc = L.wait_exit(10)
+    check('quit: exit 0', rc == 0, 'rc=%r' % rc)
+    check('quit: logged', 'service end (quit)' in L.log(), L.log()[-300:])
+    L.done()
+
+    # a restarted service (run 2) with the phone already there opens nothing; launcher gone = exit 0
+    t = tempfile.mkdtemp(dir=base)
+    os.makedirs(os.path.join(t, 'usb'))
+    plug(os.path.join(t, 'usb'), '1-1')
+    L = Launcher(t, 'CARPLAY_ON_PLUG=1\n', run=2)
+    L.serve({'open': 'ok opened'}, S.FLUSH_GAP_S + 1.5)   # the note is written with the next batch
+    check('restart: phone already there = no open', 'open' not in L.got, repr(L.got))
+    check('restart: noted', 'already on the console port at a service restart' in L.log(), L.log())
+    L.sock.close()
+    end = time.time() + 10
+    while time.time() < end and L.p.poll() is None:
+        time.sleep(0.1)
+    check('launcher gone: exit 0', L.p.poll() == 0, 'rc=%r' % L.p.poll())
+    L.done()
+
+    # the first start (boot) with the phone already plugged in opens CarPlay
+    t = tempfile.mkdtemp(dir=base)
+    os.makedirs(os.path.join(t, 'usb'))
+    plug(os.path.join(t, 'usb'), '1-1')
+    L = Launcher(t, 'CARPLAY_ON_PLUG=1\n', run=1)
+    L.serve({'open': 'ok opened'}, 1.5)
+    check('boot: phone already there = one open', L.got.count('open') == 1, repr(L.got))
+    L.send('quit')
+    check('boot: quit = exit 0', L.wait_exit(10) == 0)
+    L.done()
+
+
+def main():
+    base = tempfile.mkdtemp(prefix='cp_service_test.')
+    try:
+        test_pure(base)
+        test_live(base)
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+    print()
+    print('cp_service tests: %d passed, %d failed' % (RESULTS['pass'], RESULTS['fail']))
+    return 0 if RESULTS['fail'] == 0 else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

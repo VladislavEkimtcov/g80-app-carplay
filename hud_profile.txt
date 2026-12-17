@@ -1,0 +1,68 @@
+# CarPlay -> HUD relay profile (apps/carplay/cp_hud.py, docs/43_carplay_hud_relay.md section 4).
+# key=value, numbers decimal or 0x hex. A Documents/carplay/hud_profile.txt copy on the card wins.
+#
+# STATUS (2026-12-13; 0x123 / 0x506 / street added after Excursion 23): the 0x115 layout, kinds, units, distance steps and bar are the car's own
+# (Excursion 18 frames, docs/43 4.1b) and the navigation engine's (libiEngine2.so, 4.1f/4.1g). The
+# relay sends the same bytes the car sent for the same maneuver and distance. Excursion 20 (4.1i): the
+# HUD drew this encoder's right 500 ft, slight right, U-turn, roundabout and exit ramp as meant, and
+# the relay stayed off the bus while the map guided. Not yet seen: the iAP2 enum numbers (first phone
+# session with HUD=1 logs them) and the HUD icon of the kinds only engine_kinds=1 sends.
+
+tbt_id=0x115
+# AppNavi's own idle 0x115 (emulator 2026-12-06 and car 2026-12-07, no route, b3 = heading 0): used
+# to clear the HUD when AppNavi's own last frame was not seen on can0 (the relay prefers that one)
+idle_frame=08 00 00 00 00 0A 00 F0
+
+# 0 = only frame shapes the HUD has drawn: AppNavi's (0D + turn angle, far 43/46, destination 70/72,
+#     arrived 03) and the engine's U-turn 1F, roundabout 20 + exit angle, right exit 11 (Excursion 20).
+# 1 = also the engine's left exit 12, keep A1/A2, far U-turn 48, far roundabout 60+h, far 41/42/44/45/47
+#     (docs/43 4.1f): the cluster knows them, the HUD icon is still unseen.
+engine_kinds=0
+
+# The engine's approach length: within it the near form (0D + angle) with the bar counting down
+# (A at near_m, 0 at the junction); beyond it the far form (43/46) with bar A. Car, city streets:
+# 485-494 m fits 273 of the 274 turn frames of both drives; 1600 ft = 488 m (docs/43 4.1g).
+# Highways may use a longer one (interstate drive).
+near_m=488
+# The car puts its compass heading (7.5 deg steps) in b3 of far and arrived frames. -1 = take it from
+# AppNavi's idle 08 frames, which follow the heading while it has no route (car, Excursion 20: 5
+# changes in a 36 s drive); 0x00-0x2F = a fixed value.
+far_b3=-1
+
+# The phone's roundabout exit angle * sign = clockwise degrees. GUESS until a phone is logged.
+exit_angle_sign=1
+
+# Overrides, "near-b0 near-b3 far-b0" in hex ('-' = none), e.g.:
+# kind.u-turn=1F 24 48
+
+# byte 6 per unit (engine CRGMan::ClusterSetRemainDistNA; car: 30 ft, 20 mi)
+unit.ft=0x30
+unit.mi=0x20
+unit.m=0x00
+unit.km=0x10
+
+# The built-in navigation wins: while AppNavi guides (its own 0x115 b0 not 08/01, or its 0x506 b0
+# not FF) the relay sends nothing; it resumes resume_s after AppNavi is idle again (docs/43 4.1h).
+# The car's route start shows 08 for 1.0 s (Excursion 18) and 2.0 s (Excursion 20) between 09 and 02.
+yield_to_navi=1
+resume_s=5
+eta_id=0x506
+
+# Arrival: shown as AppNavi shows it (03 with 0 ft for 1 s, 03 without distance), then cleared after
+# arrived_s, though the phone may stay on its "arrived" screen (Google Maps did, car 2026-12-12).
+arrived_s=3
+
+# Beyond the arrow (Excursion 23, car 2026-12-13, docs/51 section 8; docs/43 4.1j):
+# 0x123 b7 = the HUD's "approaching turn" bar, which the HUD drew only with 0x123 next to 0x115: 100 -
+# progress (64 far away, 1 at the junction, FF on the destination approach), as AppNavi. 0 = not sent.
+approach_id=0x123
+# The trip on the cluster in eta_id (0x506): distance and h:mm left from the phone's DistanceRemaining and
+# TimeRemainingToDestination (the cluster drew 23 01 25 .. 000C 0A00 as 12.3 mi, 1:37). 0 = not sent.
+trip=1
+# The phone's next street on the HUD: CAN-TP 0x49B F0 through the micom manager (cp_tp.py as meego); the
+# HUD drew it in Excursions 22 and 23, the cluster does not show it. 0 = not sent.
+street=1
+# The speed limit (0x1E5) is AppNavi's: it showed on the HUD and the cluster, and CarPlay has none.
+
+repeat_s=0                # 0 = only on change, as AppNavi
+min_gap_ms=200

@@ -1,0 +1,61 @@
+# CarPlay app settings (apps/specs/80_carplay.md section 6). One NAME=value per line; anything else is
+# ignored. Copy this file to Documents/carplay/config.txt on the card to change a value there (that copy
+# wins); every value is checked and an invalid one keeps the default (noted in Documents/carplay/carplay.log).
+
+# start the hardware decoder with a black clip before the role switch (only when CarPlay is in front);
+# it ends after PREWARM_PICS decoded pictures (0 = always PREWARM_SECS), PREWARM_SECS is its ceiling;
+# PREWARM_SETTLE = seconds after it before the switch (was 8); docs/38
+PREWARM=1
+PREWARM_SECS=4
+PREWARM_PICS=5
+PREWARM_SETTLE=1
+# 1 = start the receiver (chip certificate read) during the pre-warm, not after it; 0 = the card's order
+OVERLAP=1
+# seconds after the iPhone shows up before the switch (the car's own iPod check finishes first)
+PLUG_SETTLE=4
+# decoder: auto = the MSVDX hardware decoder (mix); xv / x are emulator/debug only (findings.md F18)
+DECODER=auto
+# touch mapping from the app window to the phone picture (1280xPHONE_H): scale or crop
+VIDEO_MAP=scale
+# picture height asked of the iPhone (1280 wide): 0 = the app window's height in whole 16-px blocks
+# (fullscreen 1280x720 -> 720, shown 1:1; under the launcher's header 1280x627 -> 624)
+PHONE_H=0
+# jog rotation as a swipe on the phone: none or swipe; swipe direction v or h
+JOG=none
+JOG_AXIS=v
+# seconds without the USB link before the session ends; the phone's silence warning / end
+LINK_GRACE=6
+PHONE_SILENT_WARN=8
+PHONE_SILENT_EXIT=25
+# native C data plane (1) or the Python path (0); frames it may queue; frames per second asked of the phone
+NATIVE=1
+NATIVE_QUEUE=4
+# 1 = a delimiter after each picture, so a still screen's last picture is not held in the parser (docs/47 7;
+# car 2026-12-12: picture back 0.5 s after reverse with no touch)
+NATIVE_AUD=1
+MAX_FPS=30
+# jump to the front on the first picture after a plug-in (never after BACK / HOME hid CarPlay)
+AUTO_FG=1
+# 1 = keep a report of each session in Documents/carplay/reports (the first LOG_SECS logged; last 3 kept)
+REPORT=0
+LOG_SECS=600
+# BACK / HOME park the picture in the rear-display half with the decoder kept (car-proven 2026-12-11)
+PARK=1
+# 1 = show CarPlay's turn arrows on the head-up display / cluster (frames on can0 as the built-in maps
+# send them; docs/43). Codes in data/hud_profile.txt (a Documents/carplay/hud_profile.txt copy wins).
+# On since 2026-12-11: the car's HUD drew the relay's arrows (Excursion 20, docs/48); the relay stays off
+# the bus while the built-in maps guide. HUD=0 turns it off.
+# HUD_METRIC: units when the phone gives a distance without its own text (1 = m/km, 0 = ft/mi)
+HUD=1
+HUD_METRIC=0
+# ride out a bad cable: after a lost link, keep CarPlay ready (port, receiver, warm video chip) for
+# RIDE_OUT_SECS seconds; when the iPhone comes back the picture returns in seconds, else the port goes back
+# to the car's iPod mode as before. A USB stick plugged in during those seconds waits until they are over.
+RIDE_OUT=1
+RIDE_OUT_SECS=20
+# the CarPlay service (runs from boot while the card is in):
+# CARPLAY_ON_PLUG=1 starts CarPlay when an iPhone is plugged in, no tap needed (the iPhone is then never the
+#   car's iPod / USB music source); WARM_AT_BOOT=1: not supported yet, only logged (spec 80 section 10:
+#   the video chip cannot be warmed at boot without drawing over the screen)
+CARPLAY_ON_PLUG=0
+WARM_AT_BOOT=0
