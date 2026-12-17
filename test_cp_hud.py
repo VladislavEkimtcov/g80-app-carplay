@@ -9,9 +9,8 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.normpath(os.path.join(HERE, '..', '..'))
-for p in (HERE, os.path.join(REPO, 'tools', 'excursion6'), os.path.join(REPO, 'tools', 'excursion2'),
-          os.path.join(REPO, 'tools', 'excursion15'), os.path.join(REPO, 'carplay', 'hu')):
+G80_PLATFORM = os.environ.get('G80_PLATFORM') or os.path.join(os.path.dirname(HERE), 'g80-platform')
+for p in (HERE, os.path.join(HERE, 'lib'), os.path.join(G80_PLATFORM, 'sdk', 'python', 'g80guide')):
     if p not in sys.path:
         sys.path.insert(0, p)
 import cp_hud as H  # noqa: E402
@@ -748,8 +747,10 @@ def t_extras_encoder():
     # car frames: every 0x123 b7 AppNavi sent next to a 0D turn frame is within the display rounding
     import glob
     import re
+    lab = os.environ.get('G80_LAB')
+    logs = glob.glob(os.path.join(lab, 'excursion18', '*', 'can.log')) if lab else []
     n = bad = 0
-    for path in glob.glob(os.path.join(REPO, 'excursion18', '*', 'can.log')):
+    for path in logs:
         last = None
         for line in open(path):
             mm = re.search(r'\s(115|123)#([0-9A-F]{16})', line)
@@ -769,6 +770,8 @@ def t_extras_encoder():
                 bad += 1
     if n:
         check(bad <= n // 10, 'car 0x123 b7 next to 0D frames fits 100 - progress (%d of %d outside)' % (bad, n))
+    else:
+        print('skip car 0x123 b7 check: no G80_LAB excursion18 can.log')
 
 
 def t_relay_extras():

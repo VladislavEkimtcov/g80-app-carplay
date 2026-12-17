@@ -17,19 +17,70 @@ import threading
 import time
 
 here = os.path.dirname(os.path.abspath(__file__))
-repo = os.path.dirname(os.path.dirname(here))
+root = os.path.dirname(here)
+platform = os.environ.get('G80_PLATFORM') or os.path.join(os.path.dirname(root), 'g80-platform')
+guide_dir = os.path.join(platform, 'sdk', 'python', 'g80guide')
 sys.path.insert(0, here)
-sys.path.insert(0, os.path.join(repo, 'tools', 'excursion14'))
+sys.path.insert(1, guide_dir)
 import x15_common as common  # noqa: E402
 import x15_keys as K  # noqa: E402
 import x15_guide as G  # noqa: E402
 import x15_view as V  # noqa: E402
 import x15_osd as O  # noqa: E402
 import x15_ask as Q  # noqa: E402
-import x15_preflight as P  # noqa: E402
-import test_x14 as T14  # noqa: E402
+try:
+    import x15_preflight as P  # noqa: E402
+except ImportError:
+    P = None
 
-DEFAULT_REPORT = os.path.join(repo, 'excursion8', 'x8_20261117_122818')
+DEFAULT_REPORT = os.environ.get('G80X8_REPORT', '')
+LABEL = 'stream110_C1_10'
+
+
+def build_chacha_lib():
+    out = os.path.join(tempfile.mkdtemp(prefix='x14lib'), 'libcpchacha.so')
+    subprocess.check_call(['cc', '-O2', '-shared', '-fPIC', '-Wall', '-Werror', '-o', out,
+                           os.path.join(here, 'cpchacha.c')])
+    return out
+
+
+def make_simdir(rep, d):
+    import x8_receiver as X8
+    shared = scid = okey = None
+    for line in open(os.path.join(rep, 'keys.txt')):
+        p = line.split()
+        if p[1:3] == ['pair-verify', 'shared']:
+            shared = p[3]
+        if p and p[0] == LABEL:
+            scid = int(p[p.index('scid') + 1])
+            okey = p[p.index('output_key') + 1]
+    assert X8.hx(X8.stream_keys(bytearray.fromhex(shared), scid)[0]) == okey, 'v2 key derivation'
+    shutil.copy(os.path.join(rep, 'streams', 'screen_%s.bin' % LABEL), os.path.join(d, 'stream.bin'))
+    open(os.path.join(d, 'shared.hex'), 'w').write(shared + '\n')
+    open(os.path.join(d, 'scid'), 'w').write('%d\n' % scid)
+
+
+class FifoReader(threading.Thread):
+    def __init__(self, path):
+        threading.Thread.__init__(self)
+        self.daemon = True
+        self.path, self.data, self.quit = path, bytearray(), False
+
+    def run(self):
+        import select
+        fd = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)
+        while not self.quit:
+            if not select.select([fd], [], [], 0.05)[0]:
+                continue
+            try:
+                d = os.read(fd, 65536)
+            except BlockingIOError:
+                continue
+            if d:
+                self.data += d
+            else:
+                time.sleep(0.01)
+        os.close(fd)
 FAILS = []
 X15_ENV = [k for k in os.environ if k.startswith('X15_')]
 for _k in X15_ENV:
@@ -319,7 +370,7 @@ class LiveRig(object):
         os.environ.update(env)
         self.simdir = os.path.join(self.tmp, 'sim')
         os.makedirs(self.simdir)
-        T14.make_simdir(rep, self.simdir)
+        make_simdir(rep, self.simdir)
         self.out = os.path.join(self.tmp, 'out')
         os.makedirs(self.out)
         self.t = os.path.join(self.tmp, 't')
@@ -330,7 +381,7 @@ class LiveRig(object):
         L.A.LOGF = open(os.path.join(self.out, 'x8_receiver.txt'), 'w')
         self.fifo = os.path.join(self.tmp, 'video.fifo')
         os.mkfifo(self.fifo)
-        self.reader = T14.FifoReader(self.fifo)
+        self.reader = FifoReader(self.fifo)
         self.reader.start()
         store = L.X8.Store(os.path.join(self.tmp, 'state'))
         self.rx = L.Live15(self.out, store, None, None, port=0, lib=lib, tmpdir=self.t, fifo=self.fifo,
@@ -501,7 +552,7 @@ def test_native(rep, lib):
     import x15_live as L
     exe = os.path.join(tempfile.mkdtemp(prefix='cps'), 'cpstream')
     subprocess.check_call(['cc', '-O2', '-Wall', '-Werror', '-o', exe, os.path.join(here, 'cpstream.c'),
-                           os.path.join(repo, 'tools', 'decodecard', 'cpchacha.c'), '-lpthread'])
+                           os.path.join(here, 'cpchacha.c'), '-lpthread'])
     rig = LiveRig(rep, lib, base_env(CPSTREAM=exe, NATIVE_QUEUE=300), fps=120.0)
     try:
         check(rig.rx.state.get('x15_data_plane', '').startswith('native'), 'data plane native',
@@ -918,10 +969,6 @@ def test_view(rep, lib):
 
 # ------------------------------------------------------------------ 5 shared-file hooks
 def test_hooks():
-    sys.path.insert(0, os.path.join(repo, 'carplay', 'hu'))
-    sys.path.insert(0, os.path.join(repo, 'tools', 'excursion2'))
-    sys.path.insert(0, os.path.join(repo, 'tools', 'excursion6'))
-    sys.path.insert(0, os.path.join(repo, 'tools', 'excursion8'))
     import roleswitch as RS
     import x6_carplay as X6
     import x8_receiver as X8
@@ -931,7 +978,7 @@ def test_hooks():
         check(RS.stop_requested({}) is False and RS.stop_requested({'stop_file': sf}) is False, 'stop_requested no file')
         open(sf, 'w').close()
         check(RS.stop_requested({'stop_file': sf}) is True, 'stop_requested file')
-        hlp = subprocess.run([sys.executable, os.path.join(repo, 'carplay', 'hu', 'roleswitch.py'), '--help'],
+        hlp = subprocess.run([sys.executable, os.path.join(here, 'roleswitch.py'), '--help'],
                              stdout=subprocess.PIPE).stdout.decode()
         check('--stop-file' in hlp, 'roleswitch --help lists --stop-file')
         # x6 iap2_session ends early
@@ -1074,11 +1121,16 @@ def test_lint():
     try:
         p = os.path.join(tmp, 'bad.py')
         open(p, 'w').write(bad)
-        rc = subprocess.call([sys.executable, os.path.join(here, 'py26_lint.py'), p], stdout=subprocess.DEVNULL)
+        rc = subprocess.call([sys.executable, os.path.join(guide_dir, 'py26_lint.py'), p], stdout=subprocess.DEVNULL)
         check(rc != 0, 'lint fails a bad sample')
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    r = subprocess.run([sys.executable, os.path.join(here, 'py26_lint.py')], stdout=subprocess.PIPE)
+    on_car = [os.path.join(root, f) for f in ('cp_proto.py', 'cp_app.py', 'cp_engine.py', 'cp_view.py',
+                                              'cp_hud.py', 'cp_tp.py', 'cp_service.py')]
+    on_car += [os.path.join(here, f) for f in ('x15_live.py', 'x15_view.py', 'x8_receiver.py', 'x6_carplay.py',
+                                              'roleswitch.py', 'bplist.py', 'cp_crypto.py', 'dcard.py',
+                                              'g80usb.py', 'iap2auth.py', 'mdns.py', 'osd.py', 'ucs.py', 'xraise.py')]
+    r = subprocess.run([sys.executable, os.path.join(guide_dir, 'py26_lint.py')] + on_car, stdout=subprocess.PIPE)
     last = r.stdout.decode().strip().splitlines()[-1]
     check(r.returncode == 0 and 'PASS' in last, 'lint green on the on-car files', r.stdout.decode()[-600:])
 
@@ -1087,21 +1139,23 @@ def test_lint():
 def test_mode():
     """Start screen: trial or normal use (MVP)."""
     import x15_ask as Q
-    import x15_keys as K
     q = Q.MODE_QUESTION
     check(q['id'] == 'mode' and q['options'] == [G.TEXTS['mode_test'], G.TEXTS['mode_use']], 'mode question from TEXTS')
     vals = [Q.answer_value(o) for o in q['options']]
     check([Q.mode_of(v) for v in vals] == ['trial', 'normal'], 'mode answers map to trial / normal', repr(vals))
     check(Q.mode_of('no-answer') == 'normal' and Q.mode_of('', 'trial') == 'trial', 'no answer -> configured default')
     check(Q.MODE_SECS == 16.0, 'mode screen 16 s (4 s reading + 12 s touch)')
-    pol = K.load_keymap(os.path.join(here, 'keymap_car.txt'))
-    check(pol.strict and {36, 37} <= pol.exit_codes and pol.media.get(16) == 'next' and pol.media.get(17) == 'prev'
-          and 82 in pol.swallow, 'car keymap: BACK/HOME exit, SEEK media, push 82 swallowed, strict',
-          repr((pol.exit_codes, pol.media, pol.swallow, pol.strict)))
-    learned = common.parse_kv(open(os.path.join(here, 'learned_car.txt')).read())
-    check(learned.get('result') == 'ok' and learned.get('push') == '82' and learned.get('back') == '36', 'car learned.txt')
-    app = open(os.path.join(here, 'AppUpgrade')).read()
-    check('x15_ask.py mode' in app and 'keymap_ok.txt' in app and 'X15_NORMAL_HOLD' in app, 'launcher has the mode screen')
+    if os.path.exists(os.path.join(here, 'AppUpgrade')):
+        pol = K.load_keymap(os.path.join(here, 'keymap_car.txt'))
+        check(pol.strict and {36, 37} <= pol.exit_codes and pol.media.get(16) == 'next' and pol.media.get(17) == 'prev'
+              and 82 in pol.swallow, 'car keymap: BACK/HOME exit, SEEK media, push 82 swallowed, strict',
+              repr((pol.exit_codes, pol.media, pol.swallow, pol.strict)))
+        learned = common.parse_kv(open(os.path.join(here, 'learned_car.txt')).read())
+        check(learned.get('result') == 'ok' and learned.get('push') == '82' and learned.get('back') == '36', 'car learned.txt')
+        app = open(os.path.join(here, 'AppUpgrade')).read()
+        check('x15_ask.py mode' in app and 'keymap_ok.txt' in app and 'X15_NORMAL_HOLD' in app, 'launcher has the mode screen')
+    else:
+        print('skip lab card mode checks: no AppUpgrade')
 
 
 def test_log_window():
@@ -1309,6 +1363,9 @@ def run_preflight(script, scale=1.0):
 
 
 def test_preflight():
+    if P is None:
+        print('skip preflight: no x15_preflight (lab-only)')
+        return
     # times: prompts start at 0, then each ends at detect + 1.5 s
     learned, msgs, km, tmp, pf = run_preflight([(1, 36), (4, 37), (7, 16), (10, 17), (13, 82), (16, 36)])
     try:
@@ -1581,16 +1638,19 @@ def test_persist():
         check(dm.state == 'stopped', 'stop while suspended')
         os.close(r)
         os.close(w)
-        # launcher: resume handoff, no logging, RAM report
-        app = open(os.path.join(here, 'AppUpgrade')).read()
-        check('persist_alive' in app and 'ui_mode' in app and 'X15_LOG_UNTIL=1' in app and 'PERSIST:1' in app,
-              'launcher has the persistence handoff and the no-logging switch')
-        check(app.index('persist_alive') < app.index('mkdir -p "$OUT"'),
-              'resume handoff runs before any report folder is made')
-        check('NORMAL_STRIP:0:int:0:1' in app and 'if [ "$X15_NORMAL_STRIP" != 1 ]; then export X15_STRIP_H=0; fi' in app,
-              'normal use has no strip unless NORMAL_STRIP=1 (2026-11-29)')
-        check('else HINT="BACK or HOME hides it. Unplug the iPhone to end."; fi' in app,
-              'the no-strip start hint tells how to end (no red EXIT button to mention)')
+        # launcher: resume handoff, no logging, RAM report (lab excursion 15 card only)
+        if os.path.exists(os.path.join(here, 'AppUpgrade')):
+            app = open(os.path.join(here, 'AppUpgrade')).read()
+            check('persist_alive' in app and 'ui_mode' in app and 'X15_LOG_UNTIL=1' in app and 'PERSIST:1' in app,
+                  'launcher has the persistence handoff and the no-logging switch')
+            check(app.index('persist_alive') < app.index('mkdir -p "$OUT"'),
+                  'resume handoff runs before any report folder is made')
+            check('NORMAL_STRIP:0:int:0:1' in app and 'if [ "$X15_NORMAL_STRIP" != 1 ]; then export X15_STRIP_H=0; fi' in app,
+                  'normal use has no strip unless NORMAL_STRIP=1 (2026-11-29)')
+            check('else HINT="BACK or HOME hides it. Unplug the iPhone to end."; fi' in app,
+                  'the no-strip start hint tells how to end (no red EXIT button to mention)')
+        else:
+            print('skip lab AppUpgrade persist checks: no AppUpgrade')
         vsrc = open(os.path.join(here, 'x15_view.py')).read()
         sv = vsrc[vsrc.index('    def suspend_view():'):vsrc.index('    def resume_view():')]
         check(sv.index('dec.suspend()') < sv.index('drop_window()'), 'suspend: decoder stopped before the window goes')
@@ -1634,15 +1694,15 @@ def main():
     sections = [('common', test_common), ('keys', test_keys), ('sckeys', test_stream_keys_car),
                 ('jogfb', test_jog_fallback), ('persist', test_persist), ('mode', test_mode), ('logwin', test_log_window), ('guide', test_guide), ('preflight', test_preflight),
                 ('lint', test_lint), ('hooks', test_hooks)]
-    have_rep = os.path.exists(os.path.join(rep, 'keys.txt'))
-    lib = T14.build_lib() if have_rep else None
+    have_rep = bool(rep) and os.path.exists(os.path.join(rep, 'keys.txt'))
+    lib = build_chacha_lib() if have_rep else None
     if have_rep:
         sections += [('view', lambda: test_view(rep, lib)), ('live', lambda: test_live(rep, lib)),
-                     ('native', lambda: test_native(rep, lib)),
-                     ('make_sd', lambda: test_make_sd(rep))]
+                     ('native', lambda: test_native(rep, lib))]
+        if os.path.exists(os.path.join(here, 'make_sd.sh')):
+            sections.append(('make_sd', lambda: test_make_sd(rep)))
     else:
-        print('view/live/make_sd: skipped (no %s)' % rep)
-        FAILS.append('no report dir')
+        print('view/live/native/make_sd: skipped (no phone capture; set G80X8_REPORT)')
     for name, fn in sections:
         n = len(FAILS)
         t = time.time()

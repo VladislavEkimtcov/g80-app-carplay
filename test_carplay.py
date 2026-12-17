@@ -25,9 +25,10 @@ import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.normpath(os.path.join(HERE, '..', '..'))
+G80_PLATFORM = os.environ.get('G80_PLATFORM') or os.path.join(os.path.dirname(HERE), 'g80-platform')
 sys.path.insert(0, HERE)
-sys.path.insert(1, os.path.join(REPO, 'tools', 'excursion15'))
+sys.path.insert(1, os.path.join(HERE, 'lib'))
+sys.path.insert(2, os.path.join(G80_PLATFORM, 'sdk', 'python', 'g80guide'))
 import cp_proto as P  # noqa: E402
 
 try:
@@ -109,8 +110,6 @@ def test_proto():
 def test_view_shape():
     """The phone is asked for the window's shape, not squashed 720 -> 627 (car photo 2026-12-03)."""
     import cp_view as CV
-    sys.path.insert(1, os.path.join(REPO, 'tools', 'excursion14'))
-    sys.path.insert(1, os.path.join(REPO, 'tools', 'excursion8'))
     cfg = P.parse_config('')
     check(cfg['PHONE_H'] == 0, 'PHONE_H default 0 = the window height')
     check(P.phone_height(0, 720) == 720 and P.phone_height(0, 627) == 624 and P.phone_height(720, 627) == 720
@@ -166,7 +165,6 @@ def test_cover_text():
 
 def test_port_pure():
     """docs/47: the port power switch, the quiet gate before the switch back, the auto reconnect."""
-    sys.path.insert(1, os.path.join(REPO, 'carplay', 'hu'))
     import ucs
     import roleswitch as RS
 
@@ -506,7 +504,8 @@ class Rig(object):
         os.makedirs(self.data)
         for f in ('cp_proto.py', 'cp_engine.py', 'cp_app.py'):
             shutil.copy(os.path.join(HERE, f), os.path.join(self.app, 'lib', f))
-        shutil.copy(os.path.join(REPO, 'tools', 'excursion15', 'x15_common.py'), os.path.join(self.app, 'lib'))
+        shutil.copy(os.path.join(G80_PLATFORM, 'sdk', 'python', 'g80guide', 'x15_common.py'),
+                    os.path.join(self.app, 'lib'))
         shutil.copy(os.path.join(HERE, 'cp_root.sh'), os.path.join(self.app, 'bin', 'cp_root.sh'))
         shutil.copy(os.path.join(HERE, 'config.txt'), os.path.join(self.app, 'data', 'config.txt'))
         open(os.path.join(self.data, 'config.txt'), 'w').write(base_config + extra_config)
