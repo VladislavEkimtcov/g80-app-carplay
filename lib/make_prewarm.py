@@ -25,10 +25,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(REPO, 'tools', 'decodecard'))
-sys.path.insert(0, os.path.join(REPO, 'tools', 'excursion8'))
 import dcard  # noqa: E402
 import x15_view as V  # noqa: E402
 
@@ -40,7 +37,7 @@ BLACK = 24.0
 def build_lib():
     out = os.path.join(tempfile.mkdtemp(prefix='x15lib'), 'libcpchacha.so')
     subprocess.check_call(['cc', '-O2', '-shared', '-fPIC', '-Wall', '-Werror', '-o', out,
-                           os.path.join(REPO, 'tools', 'decodecard', 'cpchacha.c')])
+                           os.path.join(HERE, 'cpchacha.c')])
     return out
 
 

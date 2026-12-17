@@ -37,7 +37,9 @@ import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-for _p in (HERE, os.path.join(HERE, '..', 'decodecard')):
+_ROOT = os.path.dirname(HERE)
+_PLAT = os.environ.get('G80_PLATFORM') or os.path.join(os.path.dirname(_ROOT), 'g80-platform')
+for _p in (HERE, os.path.join(_PLAT, 'sdk', 'python', 'g80guide')):
     if os.path.isdir(_p) and _p not in sys.path:
         sys.path.insert(0, _p)
 import x15_common as common  # noqa: E402

@@ -28,9 +28,9 @@ import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-for _p in (HERE, os.path.join(HERE, '..', 'excursion14'), os.path.join(HERE, '..', 'excursion8'),
-           os.path.join(HERE, '..', 'decodecard'), os.path.join(HERE, '..', 'excursion6'),
-           os.path.join(HERE, '..', 'excursion2'), os.path.join(HERE, '..', '..', 'carplay', 'hu')):
+_ROOT = os.path.dirname(HERE)
+_PLAT = os.environ.get('G80_PLATFORM') or os.path.join(os.path.dirname(_ROOT), 'g80-platform')
+for _p in (HERE, os.path.join(_PLAT, 'sdk', 'python', 'g80guide')):
     if os.path.isdir(_p) and _p not in sys.path:
         sys.path.insert(0, _p)
 import x15_common as common  # noqa: E402
@@ -983,7 +983,7 @@ def hud_relay():
     if common.env_str('HUD', '0') != '1':
         return None
     try:
-        p = os.path.join(HERE, '..', '..', 'apps', 'carplay')
+        p = os.path.dirname(HERE)
         if os.path.isdir(p) and p not in sys.path:
             sys.path.append(p)
         import cp_hud

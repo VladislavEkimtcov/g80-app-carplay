@@ -42,11 +42,8 @@ import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-for p in (HERE, os.path.join(HERE, '..', 'excursion8'), os.path.join(HERE, '..', 'decodecard'),
-          os.path.join(HERE, '..', 'excursion6'), os.path.join(HERE, '..', 'excursion2'),
-          os.path.join(HERE, '..', '..', 'carplay', 'hu')):
-    if os.path.isdir(p) and p not in sys.path:
-        sys.path.insert(0, p)
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
 import x8_receiver as X8  # noqa: E402
 import cp_crypto as C  # noqa: E402
 import bplist as BP  # noqa: E402

@@ -20,8 +20,9 @@
 #      it, and the clear restores the other sender's last frame
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-repo=$(cd "$here/../.." && pwd)
-emu="$repo/emulator/g80emu"
+G80_PLATFORM="${G80_PLATFORM:-$here/../g80-platform}"
+export G80_PLATFORM
+emu="$G80_PLATFORM/emulator/g80emu"
 export G80_INSTANCE=${G80_INSTANCE:-9}
 [ "$G80_INSTANCE" = 3 ] && { echo "instance 3 belongs to another agent" >&2; exit 2; }
 WORK="${G80_EMU_DIR:-$HOME/Downloads/NaU/g80_emu}"
@@ -61,7 +62,7 @@ gx 'ifconfig can0 2>/dev/null | grep -q RUNNING && echo UP' | grep -q UP && ok "
 bash "$here/build.sh" >/dev/null 2>&1 && ok "build.sh" || { bad "build.sh failed"; exit 1; }
 gx 'rm -rf /tmp/cplib; mkdir -p /tmp/cplib' >/dev/null
 pushed=1
-for f in "$repo"/apps/build/carplay/lib/*.py "$repo/apps/build/carplay/data/hud_profile.txt"; do
+for f in "$here"/build/carplay/lib/*.py "$here/build/carplay/data/hud_profile.txt"; do
     for try in 1 2 3; do "$emu" push "$f" "/tmp/cplib/$(basename "$f")" >/dev/null 2>&1 && break
                          gx "rm -f /tmp/cplib/$(basename "$f")*" >/dev/null; done
     gx "test -s /tmp/cplib/$(basename "$f") && echo Y" | grep -q Y || pushed=0

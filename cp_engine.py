@@ -34,8 +34,8 @@ import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-_REPO = os.path.normpath(os.path.join(HERE, '..', '..'))
-SRC_DIRS = [HERE, os.path.join(_REPO, 'tools', 'excursion15'), os.path.join(_REPO, 'carplay', 'hu')]
+_PLAT = os.environ.get('G80_PLATFORM') or os.path.join(os.path.dirname(HERE), 'g80-platform')
+SRC_DIRS = [HERE, os.path.join(HERE, 'lib'), os.path.join(_PLAT, 'sdk', 'python', 'g80guide')]
 for _p in SRC_DIRS:
     if os.path.isdir(_p) and _p not in sys.path:
         sys.path.append(_p)
