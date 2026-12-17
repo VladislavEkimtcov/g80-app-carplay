@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    env:
+      G80_PLATFORM: ${{ github.workspace }}/g80-platform
+    steps:
+      - name: Checkout app
+        uses: actions/checkout@v4
+
+      - name: Checkout g80-platform
+        uses: actions/checkout@v4
+        with:
+          repository: VladislavEkimtcov/g80-platform
+          path: g80-platform
+
+      - name: Install build dependencies
+        run: |
+          brew install llvm lld ffmpeg
+          python3 -c "import PIL" 2>/dev/null || python3 -m pip install --break-system-packages pillow
+
+      - name: Cache sysroot debs
+        uses: actions/cache@v4
+        with:
+          path: g80-platform/tools/sysroot/build/debs
+          key: ${{ runner.os }}-sysroot-debs-${{ hashFiles('g80-platform/tools/sysroot/precise_i386.tsv') }}
+
+      - name: Build g80-platform
+        run: ./g80-platform/build.sh
+
+      - name: Run tests
+        run: ./test.sh
+
+      - name: Package
+        run: ./package.sh

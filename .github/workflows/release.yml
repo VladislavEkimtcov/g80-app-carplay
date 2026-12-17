@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  release:
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    env:
+      G80_PLATFORM: ${{ github.workspace }}/g80-platform
+    steps:
+      - name: Checkout app
+        uses: actions/checkout@v4
+
+      - name: Check tag matches VERSION
+        run: |
+          tag="${GITHUB_REF_NAME:-${GITHUB_REF#refs/tags/}}"
+          expected="v$(tr -d '[:space:]' < VERSION)"
+          if [ "$tag" != "$expected" ]; then
+            echo "error: tag '$tag' does not match VERSION ('$expected')" >&2
+            exit 1
+          fi
+
+      - name: Checkout g80-platform
+        uses: actions/checkout@v4
+        with:
+          repository: VladislavEkimtcov/g80-platform
+          path: g80-platform
+
+      - name: Install build dependencies
+        run: |
+          brew install llvm lld ffmpeg
+          python3 -c "import PIL" 2>/dev/null || python3 -m pip install --break-system-packages pillow
+
+      - name: Cache sysroot debs
+        uses: actions/cache@v4
+        with:
+          path: g80-platform/tools/sysroot/build/debs
+          key: ${{ runner.os }}-sysroot-debs-${{ hashFiles('g80-platform/tools/sysroot/precise_i386.tsv') }}
+
+      - name: Build g80-platform
+        run: ./g80-platform/build.sh
+
+      - name: Run tests
+        run: ./test.sh
+
+      - name: Package
+        run: ./package.sh
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.g80pkg
