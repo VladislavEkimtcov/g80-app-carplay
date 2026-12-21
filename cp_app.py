@@ -10,7 +10,8 @@ needs root for the USB role switch and the MFi chip: through the factory sudoers
 to this process over its stdin/stdout; it outlives us only to tear the session down safely.
 
 Keys (cp_proto.key_action): with JOG=knob (default), CarPlay takes over the jog dial (rotation, push,
-tilts) and BACK (AC Back on the phone); MENU opens the launcher's menu (Back to CarPlay / Minimize / Stop
+tilts) and, while the picture is up, BACK (AC Back on the phone; on the plug-in / ended / error screens
+BACK parks as in every mode); MENU opens the launcher's menu (Back to CarPlay / Minimize / Stop
 CarPlay; Stop = the launcher's quit, the iPhone is let go) and HOME sends CarPlay to the background while
 keeping the phone connected. With JOG=none or swipe, BACK hides CarPlay behind the Apps grid ("park").
 BACK held does nothing more than BACK (it never arrived from UISM on the car). MAP, the app keys, volume
@@ -140,7 +141,7 @@ class Screen(object):
     window (the picture) is created later in the same parent and so lies above this one."""
     BTN_W, BTN_H = 420, 110
 
-    def __init__(self, wid, w, h, on_button, footer='MENU for CarPlay options. HOME minimizes.'):
+    def __init__(self, wid, w, h, on_button, footer='BACK hides CarPlay. MENU to stop it.'):
         import gtk
         self.gtk = gtk
         self.w, self.h = w, h
@@ -371,9 +372,8 @@ class App(object):
             self.w, self.h = m[2], m[3]
             if not os.environ.get('G80_HEADLESS'):
                 try:
-                    footer = ('MENU for CarPlay options. HOME minimizes.' if self.cfg.get('JOG') == 'knob'
-                              else 'BACK hides CarPlay. MENU to stop it.')
-                    self.screen = Screen(self.wid, self.w, self.h, self.on_button, footer=footer)
+                    # only seen while there is no picture, where BACK hides CarPlay in every JOG mode
+                    self.screen = Screen(self.wid, self.w, self.h, self.on_button)
                 except Exception as e:
                     self.log('no screen: %r' % (e,))
                     self.screen = NoScreen()
@@ -450,7 +450,7 @@ class App(object):
         self.log('menu: %s=%d (%s)' % (key, new_val, 'saved' if ok else 'not saved'))
 
     def on_key(self, name, status, n):
-        act = P.key_action(name, status, n, self.cfg.get('JOG', 'knob'))
+        act = P.key_action(name, status, n, self.cfg.get('JOG', 'knob'), live=self.word == 'live')
         if name == 'back' and status == 'press':
             self.send('back-handled')           # within the launcher's 150 ms
         if act is not None and act[0] == 'park':

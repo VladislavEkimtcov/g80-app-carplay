@@ -503,6 +503,24 @@ def test_live(base):
     check('stick: quit = exit 0', L.wait_exit(10) == 0)
     L.done()
 
+    # a card update (install / restore card) runs: no rw/ro (the launcher would remount the card under the
+    # installer: emulator E9 2026-12-21), no open; when it is over the log is written and the open asked
+    t = tempfile.mkdtemp(dir=base)
+    os.makedirs(os.path.join(t, 'usb'))
+    plug(os.path.join(t, 'usb'), '1-1')
+    upd = os.path.join(t, 'updating')
+    write(upd, '1\n')
+    L = Launcher(t, 'CARPLAY_ON_PLUG=1\nWARM_AT_BOOT=0\n', env_extra={'CP_UPDATE_FILE': upd})
+    L.serve({'open': 'ok opened'}, S.FLUSH_GAP_S + 2.0)
+    check('update: no rw/ro and no open while a card update runs', L.got == [], repr(L.got))
+    os.remove(upd)
+    L.serve({'open': 'ok opened'}, S.FLUSH_GAP_S + 2.0)
+    check('update over: the log written (rw ... ro) and the open asked', 'rw' in L.got and 'open' in L.got, repr(L.got))
+    check('update: logged', 'a card update is running: paused' in L.log() and 'the card update is over' in L.log(), L.log())
+    L.send('quit')
+    check('update: quit = exit 0', L.wait_exit(10) == 0)
+    L.done()
+
     # a restarted service (run 2) with the phone already there opens nothing; launcher gone = exit 0
     t = tempfile.mkdtemp(dir=base)
     os.makedirs(os.path.join(t, 'usb'))

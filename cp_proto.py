@@ -73,18 +73,21 @@ _KNOB_TILTS = {
 }
 
 
-def key_action(name, status, n, jog='knob'):
+def key_action(name, status, n, jog='knob', live=True):
     """What a launcher key does while CarPlay is open (in front). Returns one of
       ('park',)              BACK pressed (when JOG != 'knob'): hide CarPlay behind the Apps grid
       ('engine', line)       a line for the engine (jog / knob / media to the phone)
       None                   swallowed (the car never sees it: the launcher forwards only to the app)
     With JOG=knob (default), CarPlay takes over the jog dial and BACK (matching Durak's spin + push +
     tilts): BACK goes to the phone as AC Back, while MENU (launcher app menu) and HOME (UISM -> bg)
-    manage CarPlay state. With JOG=none or swipe, BACK still parks as the safe fallback."""
+    manage CarPlay state. With JOG=none or swipe, BACK still parks as the safe fallback.
+    live: CarPlay's picture is up (engine word 'live'). Without it (plug-in / connecting / ended / error
+    screens) the phone has nothing to go back in, so BACK parks there in every JOG mode; BACK's release
+    still goes to the engine so a press made while live can never stay held on the phone."""
     if jog == 'knob':
         if name == 'back':
             if status == 'press':
-                return ('engine', 'knob-btn back 1')
+                return ('engine', 'knob-btn back 1') if live else ('park',)
             if status in ('release', 'cancel'):
                 return ('engine', 'knob-btn back 0')
             return None

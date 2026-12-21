@@ -180,7 +180,7 @@ carplay.log lines: `ride out n (<why>)`, `re-acquire n: ...`, `picture back x s 
 | Key | Card | App |
 |---|---|---|
 | HOME, MAP, climate / app keys, volume, mode, steering wheel | evdev listen / pass-through tricks | UISM's own: Apps goes to the background, the app gets `bg` (and `N reset` releases any held knob state), the picture stops, the phone stays connected |
-| BACK (press / release) | minimize | with `JOG=knob` (default): `back-handled` and CarPlay **`AC Back`** (`N back 1`/`0` on knob HID uuid `3`); never parks. With `JOG=none` or `swipe`: `back-handled` and `park` (fallback). A held BACK does nothing more (the `long` status never came from UISM on the car; removed 2026-12-12) |
+| BACK (press / release) | minimize | with `JOG=knob` (default), while the picture is up (state `live`): `back-handled` and CarPlay **`AC Back`** (`N back 1`/`0` on knob HID uuid `3`); on the plug-in / connecting / ended / error screens BACK parks (the phone has nothing to go back in; the release is still forwarded so no AC Back stays held). With `JOG=none` or `swipe`: `back-handled` and `park` (fallback). A held BACK does nothing more (the `long` status never came from UISM on the car; removed 2026-12-12) |
 | MENU | swallowed | the launcher's app menu (spec 30 §5.2, launcher 1.7.0 `menu_items`; CarPlay never sees the key): **Back to CarPlay** / **Minimize** (= park) / **Clear navi arrow** (`menu hud-clear` → engine `hud-clear` → receiver key line `H clear`, docs/43 §4.1k; then back to CarPlay) / **Bad cable guard: On/Off** (`menu ride-out`, toggles `RIDE_OUT`, stays in menu) / **Auto-start on plug: On/Off** (`menu on-plug`, toggles `CARPLAY_ON_PLUG`, stays in menu) / **Prewarm at boot: On/Off** (`menu warm-boot`, toggles `WARM_AT_BOOT`, stays in menu) / **Stop CarPlay** (the launcher's `quit`: session torn down, app exits). Toggles write `Documents/carplay/config.txt` atomically and push live `menu-label` updates plus `set <KEY> <0|1>` to the engine; `"menu_item"` stays in `app.json` for older launchers |
 | jog / tune spin | grabbed while the picture shows | to the phone (`J n`; `JOG=knob` sends wheel delta + rest on uuid `3`, `JOG=swipe` sends a swipe, `JOG=none` counts only) |
 | SEEK +/- | media keys | `K next/prev` (UISM did not deliver them to app 25 in M0; kept for when it does) |
@@ -188,8 +188,8 @@ carplay.log lines: `ride out n (<why>)`, `re-acquire n: ...`, `picture back x s 
 
 Fullscreen: no launcher header while CarPlay shows (an older launcher's header BACK = a BACK press + release).
 Screen (`cp_proto.SCREEN`, ≤ 8 words a line): Plug in your iPhone / Connecting / CarPlay is on / CarPlay ended
-(+ **Start CarPlay** button) / CarPlay is not available (+ reason) / Closing CarPlay; footer "MENU for CarPlay
-options. HOME minimizes." (or "BACK hides CarPlay. MENU to stop it." with `JOG=none`/`swipe`). Tile state
+(+ **Start CarPlay** button) / CarPlay is not available (+ reason) / Closing CarPlay; footer "BACK hides CarPlay.
+MENU to stop it." (every `JOG` mode: the footer only shows without a picture, where BACK parks). Tile state
 lines: Plug in iPhone, Connecting, Live, Live - tap to show, Ended, Not available.
 
 **Auto-jump (gopro.md D-open default):** a session that starts while CarPlay is out of sight sends `want-fg`
@@ -340,6 +340,16 @@ Log: `Documents/carplay/service.log` (64 KB, then `service.log.1`; ≤ 128 KB). 
 and written in batches at most every 5 s, each inside an `rw` … `ro` window from the launcher (the card stays
 read-only otherwise); a refused `rw` keeps them for the next try (60 s later). The launcher's own record
 (starts, exits, the stderr tail of a crash, the service's open requests) is in `launcher.log`.
+
+### 10.1a Card updates come first (1.3.1)
+
+While a card update or an install / restore card runs (UISM's `/tmp/AppUpgrade`; `cp_app.update_running`,
+CarPlay's own `g80carplay...` uses of the route excluded), the service asks the launcher for no `rw` / `ro`,
+starts no boot prime and opens nothing. Its log lines wait in memory. Why: each log flush remounts `/navi`
+rw and then ro, and a remount ro under a running installer cut the restore card's writes short (emulator
+E9, 2026-12-21). Nothing on the unit changed: the installer's fail-safe held. The launcher itself still
+does not know about card updates (a platform gap). The service checks before each flush, so only a flush
+in the same moment as the update's start can still meet it.
 
 ### 10.2 The battery guard (1.3.0)
 

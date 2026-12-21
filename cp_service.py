@@ -648,6 +648,21 @@ class Primer(object):
              if k in st]) or 'no status'))
 
 
+def card_update_running():
+    """True while a card update or install/restore card (UISM's /tmp/AppUpgrade, not CarPlay's own use of the
+    route) runs. The service then asks for no rw/ro (the launcher's remounts of /navi under a running
+    installer cut its writes short: emulator E9, 2026-12-21), starts no prime and opens nothing.
+    Test hook: CP_UPDATE_FILE (exists = an update runs)."""
+    f = os.environ.get('CP_UPDATE_FILE')
+    if f:
+        return os.path.exists(f)
+    try:
+        import cp_app
+        return cp_app.update_running()
+    except Exception:
+        return False
+
+
 class Service(object):
     def __init__(self, chan, app_dir, data_dir, run=1, usb_root=None, engine_pid=None, poll_s=POLL_S,
                  quiet_s=ENGINE_QUIET_S, warm_dir=None, warm_cmd=None):
@@ -666,6 +681,7 @@ class Service(object):
                                      self.log, warm_cmd=warm_cmd or os.environ.get('CP_WARM_CMD') or None)
         self.quitting = False
         self.retry = None                  # (time, tries left) for a transient busy
+        self.updating = False
         self.power = PowerGate(self.log)
         self.primer = Primer(app_dir, self.log, self.usb_root)
 
@@ -696,6 +712,8 @@ class Service(object):
         now = time.time()
         if not self.log.pending or self.chan.eof or (not force and now < self.log.next_flush):
             return
+        if card_update_running():
+            return                         # never a remount of the card under a running installer
         got = self.chan.request('rw', ('rw-ok', 'rw-fail'), REQ_TIMEOUT_S, self.on_other)
         ok = got == 'rw-ok' and self.log.write()
         if got == 'rw-ok':
@@ -738,11 +756,16 @@ class Service(object):
                 self.log.add('car off: boot warm released, no auto-start until it is on again')
                 self.watch.was, self.watch.restarted = None, False     # an iPhone there at "on" = a plug-in
                 self.retry = None
+            updating = card_update_running()
+            if updating != self.updating:
+                self.updating = updating
+                self.log.add('a card update is running: paused (no card writes, no prime, no auto-start)'
+                             if updating else 'the card update is over: resumed')
             self.primer.tick(now)
-            if warm and powered and not eng and not self.primer.tried and not self.primer.running():
+            if warm and powered and not eng and not updating and not self.primer.tried and not self.primer.running():
                 self.primer.start(now)
             self.warmer.tick(now, warm and powered, eng, self.cfg)
-            if on_plug and powered and not self.primer.running():
+            if on_plug and powered and not updating and not self.primer.running():
                 present = phone_on_port(self.usb_root)
                 ev = self.watch.step(present, eng, now)
                 if ev is not None and ev[0] == 'open':

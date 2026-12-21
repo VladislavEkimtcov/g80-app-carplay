@@ -27,7 +27,7 @@ G80_CARPLAY_SIM=1 G80X8_REPORT=/path/to/capture ./build.sh
 Copy [`config.txt`](config.txt) to `Documents/carplay/config.txt` on the map card to override defaults (every key is whitelisted in [`cp_proto.py`](cp_proto.py)):
 
 - **Startup & pre-warm:** `PREWARM` (`1`), `PREWARM_SECS` (`4`), `PREWARM_PICS` (`5`), `PREWARM_SETTLE` (`1`), `OVERLAP` (`1`), `PLUG_SETTLE` (`4`)
-- **Video & input:** `DECODER` (`auto`), `VIDEO_MAP` (`scale`), `PHONE_H` (`0` = window height in 16 px blocks), `JOG` (`none`|`swipe`), `JOG_AXIS` (`v`|`h`), `PARK` (`1`), `AUTO_FG` (`1`)
+- **Video & input:** `DECODER` (`auto`), `VIDEO_MAP` (`scale`), `PHONE_H` (`0` = window height in 16 px blocks), `JOG` (`knob`|`swipe`|`none`, default `knob`), `JOG_AXIS` (`v`|`h`), `PARK` (`1`), `AUTO_FG` (`1`)
 - **Native data plane & link timing:** `NATIVE` (`1`), `NATIVE_QUEUE` (`4`), `NATIVE_AUD` (`1`), `MAX_FPS` (`30`), `LINK_GRACE` (`6`), `PHONE_SILENT_WARN` (`8`), `PHONE_SILENT_EXIT` (`25`)
 - **HUD / cluster relay:** `HUD` (`1` = forward turn arrows, approach bar, and trip info to `can0`, yielding to built-in navigation), `HUD_METRIC` (`0` = ft/mi, `1` = m/km)
 - **Bad cable guard:** `RIDE_OUT` (`1`), `RIDE_OUT_SECS` (`20`): a lost USB link never ends CarPlay. The port stays in CarPlay mode with the warm decoder for `RIDE_OUT_SECS` s. After that it re-acquires the iPhone (host mode only to find it again, then straight back), power-cycling the port while the iPhone stays away (never with a USB stick on it). It ends only by Stop CarPlay, ACC off or the iPhone's own stop (spec §4.5).

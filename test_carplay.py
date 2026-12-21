@@ -90,6 +90,11 @@ def test_proto():
           and K('back', 'release', 0, 'none') is None and K('push', 'press', 0, 'none') is None
           and K('up', 'press', 0, 'none') is None and K('back', 'press', 0, 'swipe') == ('park',),
           'JOG=none / swipe fallback: BACK still parks, push/tilts swallowed')
+    check(K('back', 'press', 0, 'knob', live=False) == ('park',)
+          and K('back', 'release', 0, 'knob', live=False) == ('engine', 'knob-btn back 0')
+          and K('back', 'cancel', 0, 'knob', live=False) == ('engine', 'knob-btn back 0')
+          and K('back', 'press', 0, 'knob', live=True) == ('engine', 'knob-btn back 1'),
+          'JOG=knob without a picture: BACK parks (no dead BACK on plug-in/ended/error); release still sent')
 
     E = P.parse_engine_line
     check(E('state live') == ('state', 'live', '') and E('state ended The USB link was lost.') ==
@@ -1178,7 +1183,11 @@ def test_adapter():
         check(lines('title Plug in iPhone'), 'adapter: tile says Plug in iPhone')
         say('ping 5')
         check(lines('pong 5', 2), 'adapter: ping answered')
-        say('bg')                              # HOME before the plug-in
+        say('key back press')                  # JOG=knob, no picture yet: BACK hides CarPlay (never a dead key)
+        check(lines('back-handled', 1) and lines('park', 2),
+              'adapter (JOG=knob): BACK on the plug-in screen parks')
+        say('key back release')
+        say('bg')                              # HOME before the plug-in (the launcher's answer to park)
         r.plug()
         check(lines('title Connecting'), 'adapter: Connecting')
         check(lines('want-fg', 10), 'adapter: first picture after a plug-in while out of sight -> want-fg')
