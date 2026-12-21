@@ -28,7 +28,10 @@ ok()  { PASS=$((PASS + 1)); printf '  PASS %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$1"; [ -n "${2:-}" ] && printf '%s\n' "$2" | sed 's/^/       /'; return 0; }
 gx()  { "$emu" exec "$1" "${2:-30}" 2>/dev/null | tr -d '\r'; }
 SLOG=/navi/Documents/carplay/service.log
-slog() { gx "cat $SLOG 2>/dev/null"; }
+# only this boot's lines: service.log lives on the card and keeps earlier boots' lines (a reused card made
+# the waits below match an old "boot prime ended" and check a prime that was still running)
+BOOT_AT=$(gx 'u=$(cut -d. -f1 /proc/uptime); date -d "@$(( $(date +%s) - u - 2 ))" "+%Y-%m-%d %H:%M:%S"')
+slog() { gx "awk -v b='$BOOT_AT' 'substr(\$0, 1, 19) >= b' $SLOG 2>/dev/null"; }
 micom_reply() { printf 'reply 0202 %s\n' "$1" | nc -w 2 127.0.0.1 "$CTL" >/dev/null 2>&1; }
 wait_log() {   # wait_log <text> <secs>
     local end=$((SECONDS + $2))
@@ -72,8 +75,8 @@ gx 'pidof gst-launch-0.10 gst-launch >/dev/null && echo GST' | grep -q GST && ok
 micom_reply '00 20 00'                    # ACC, ALT, IGN off: the unit runs on the battery
 wait_log 'power: car off (MICOM)' 40 && ok "car off seen (MICOM)" || bad "car off not seen" "$(slog | tail -6)"
 wait_log 'boot warm stopped (disabled)' 20 && ok "car off: the warm decoder released" || bad "warm not released" "$(slog | tail -6)"
-sleep 3
-gx 'pidof gst-launch-0.10 gst-launch >/dev/null && echo GST || echo NONE' | grep -q NONE && ok "car off: no decoder left" \
+gx 'for i in 1 2 3 4 5 6 7 8 9 10 11 12; do pidof gst-launch-0.10 gst-launch >/dev/null || { echo NONE; exit; }; sleep 0.5; done; echo GST' \
+    | grep -q NONE && ok "car off: no decoder left" \
     || bad "a decoder still runs with the car off"
 n0=$(slog | grep -c 'boot warm started')
 sleep 15
