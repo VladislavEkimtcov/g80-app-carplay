@@ -281,3 +281,30 @@ Host tests: `test_carplay.py` `test_engine_ride_out` (back in time: one role swi
 viewer kept; gone: ends after 5 s and switches back; `RIDE_OUT=0`: the old way), `test_x15.py` B2 (the
 receiver: `link_lost`, no exit request, status `link-down`, the text). Not in the emulator (its phone is
 simulated, no gadget link). **Car check:** the next drive with the bad cable: `carplay.log` `ride out`.
+
+## 10. 2026-12-20 22:50 (CarPlay 1.2.0): after reverse, CarPlay's own page instead of the picture
+
+Owner: reverse, the camera worked; back in P/D the screen showed CarPlay's own page ("Apple CarPlay / CarPlay
+is on / BACK hides CarPlay. MENU to stop it.", photo) with no picture; HOME, then Apps brought it back.
+`Documents/carplay/carplay.log` (the card's `cp_view.py` is the current one):
+
+| time | line |
+|---|---|
+| 22:50:29 | `ui bg` / `not parked (decoder running, picture seen, camera True): normal suspend` (reverse) |
+| 22:50:30 | `ui fg` / `resume asked: new window, decoder restarting` / `window mapped` / `picture up` (PIC_GRACE timer only) |
+| 22:50:37 | `ui bg` / `parked: window 0,0 -> 0,720 (rear half), decoder kept` (HOME) |
+| 22:50:38 | `ui fg` / `unparked after 0.8 s: window back, same decoder` (Apps: picture back) |
+
+The footer is the app page's (`cp_app.Screen`), not the viewer's cover ("Hold BACK to end it"), so the
+viewer's window was not what the screen showed although it was mapped and its decoder ran. The decoder was
+never restarted: moving the same window out of the app window and back is all that fixed it. fg came 1 s
+after bg here (2-3 s in section 6), so the new decoder probably started while AppCamera still held the
+video plane. Which of the two it was, a window stacked under the app's page or the overlay not shown
+after the camera let go of the plane, the log cannot say (no view.txt: REPORT=0).
+
+**Fix (host-tested, 1.3.2):** the viewer remembers that the camera ended a suspend or a park (or was seen
+while CarPlay was in front, logged as `camera window up while CarPlay is in front (no bg)`). Once it is in
+front, the picture counts as up, the decoder runs and AppCamera's window is not viewable (checked every
+0.5 s), it moves the window to the rear half and back after 0.3 s, the HOME + Apps move, decoder kept
+(`cp_view.camera_refresh_due`; lines `camera gone: picture window refresh N`, `... back on top`).
+Car check: after a reverse the picture returns by itself within about 2 s, with those two lines in carplay.log.

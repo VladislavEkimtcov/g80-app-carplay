@@ -294,6 +294,13 @@ def test_port_pure():
           == ['stop'] * 6, 'park: off / no decoder / no window / no picture yet / camera up / camera unknown -> stop')
     check(CV.camera_viewable([('x', 2), ('AppCamera', 0)]) is False and CV.camera_viewable([('AppCamera', 2)]),
           'camera: only a viewable AppCamera window counts')
+    # docs/47 section 10: after reverse the window is moved out of CP_WID and back once the camera is gone
+    R = CV.camera_refresh_due
+    check(R(True, True, True, 'running', False) is True, 'after reverse: refresh once in front, decoder running, camera gone')
+    check([R(*a) for a in ((False, True, True, 'running', False), (True, False, True, 'running', False),
+                           (True, True, False, 'running', False), (True, True, True, 'idle', False),
+                           (True, True, True, 'running', True), (True, True, True, 'running', None))]
+          == [False] * 6, 'after reverse: no refresh without a camera / hidden / no window / no decoder / camera up / unknown')
     # docs/47 sections 6-8: parking and the delimiter on by default (car-proven); the resume timing a test switch
     check(P.CONFIG['PARK'][0] == 1 and P.CONFIG['NATIVE_AUD'][0] == 1 and P.CONFIG['PIC_COUNT'][0] == 0,
           'defaults: PARK 1, NATIVE_AUD 1, PIC_COUNT 0')

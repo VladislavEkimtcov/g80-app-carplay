@@ -67,7 +67,8 @@ COVER_EVERY = 0.4                          # s: repaint of the message over the 
 
 PARK_DY = 720                              # the rear display's half of the 1280x1440 X screen (no panel in a US car)
 CAMERA_WINDOW = 'AppCamera'                # its top-level window is viewable while R is engaged (Excursion 17)
-CAMERA_EVERY = 0.5                         # s between camera checks while parked
+CAMERA_EVERY = 0.5                         # s between camera checks while parked (and after reverse)
+REFRESH_OUT = 0.3                          # s the window stays out of CP_WID during an after-reverse refresh
 
 PREWARM_CLIP_H = 720                       # data/prewarm.h264 (make_prewarm.py checks 1280x720)
 
@@ -182,6 +183,15 @@ def park_choice(enabled, dec_state, has_window, video_seen, camera):
     return 'park' if camera is False else 'stop'
 
 
+def camera_refresh_due(cam_pending, ui_active, has_window, dec_state, camera):
+    """After reverse (docs/47 section 10, car 2026-12-20): the camera ended a suspend, fg resumed the picture
+    1 s later, the viewer said 'picture up', yet the screen showed CarPlay's own page until HOME + Apps moved
+    the window out of CP_WID and back (park/unpark, same decoder). So once the camera has been seen, the viewer
+    does that move itself as soon as it is in front with a running decoder and the camera window is surely
+    gone. True: refresh now. camera: True / False / None (X error: wait)."""
+    return bool(cam_pending) and ui_active and has_window and dec_state == 'running' and camera is False
+
+
 def read_note(path):
     """(main, hint) from the engine's <tmp>/note (two lines), None when there is none."""
     try:
@@ -224,6 +234,7 @@ def run_view(outdir):
           'pw_count': False, 'pw_counter': None, 'pw_stop': False, 'pw_t': None,
           'cover': ('warn', 'starting'), 'cover_t': 0.0,
           'parked_t': None, 'park_from': (0, 0), 'cam_t': 0.0, 'parks': 0, 'xnames': {},
+          'cam_pending': False, 'refresh_t': None, 'refreshes': 0, 'cam_front': False,
           'rs_count': False, 'rs_counter': None, 'rs_t': None, 'rs_touch': 0, 'rs_warned': False}
     ui = {'win': None, 'area': None}
 
@@ -488,7 +499,8 @@ def run_view(outdir):
         ev('parked: window %d,%d -> %d,%d (rear half), decoder kept (%d)' % (ox, oy, ox, oy + PARK_DY, st['parks']))
         write_view_status()
 
-    def unpark_view(now):
+    def put_back(home):
+        """The window back into CP_WID at 0,0 (on top of the app's own page), or to home standalone."""
         parent = None
         if wid:
             try:
@@ -498,8 +510,31 @@ def run_view(outdir):
         if parent is not None:
             ui['win'].window.reparent(parent, 0, 0)
         else:
-            ui['win'].window.move(*st['park_from'])
+            ui['win'].window.move(*home)
         gtk.gdk.flush()
+
+    def refresh_out(now):
+        """After reverse: the window leaves CP_WID for the rear half (the park move, decoder kept) ..."""
+        w = ui['win'].window
+        ox, oy = w.get_origin()
+        w.reparent(gtk.gdk.get_default_root_window(), ox, oy + PARK_DY)
+        gtk.gdk.flush()
+        st['refresh_t'], st['park_from'] = now, (ox, oy)
+        st['refreshes'] += 1
+        ev('camera gone: picture window refresh %d (out of the app window, decoder kept)' % st['refreshes'])
+
+    def refresh_back(now):
+        """... and REFRESH_OUT s later comes back, as Apps did after HOME (unpark)."""
+        st['refresh_t'] = None
+        if ui['win'] is None or ui['win'].window is None:
+            return
+        put_back(st['park_from'])
+        if ui['area'] is not None:
+            ui['area'].queue_draw()
+        ev('camera gone: picture window back on top (same decoder)')
+
+    def unpark_view(now):
+        put_back(st['park_from'])
         ev('unparked after %.1f s: window back, same decoder (no restart, no key frame needed)' % (
             now - st['parked_t']))
         st['parked_t'] = None
@@ -513,6 +548,8 @@ def run_view(outdir):
         t_ = time.time()
         parked = t_ - st['parked_t']
         st['parked_t'] = None
+        if why == 'camera window up':
+            st['cam_pending'] = True
         rs_end('park ended')
         dec.suspend()
         drop_window()
@@ -523,6 +560,8 @@ def run_view(outdir):
     def suspend_view():
         if st['ui'] == common.UI_SUSPENDED or st['quit']:
             return
+        if st['refresh_t'] is not None:            # mid-refresh: the window is out already; put it back first
+            refresh_back(time.time())
         if park_on:
             has_win = ui['win'] is not None and ui['win'].window is not None
             cam = camera_shown() if has_win and dec.state == 'running' else None
@@ -532,6 +571,8 @@ def run_view(outdir):
                 return
             ev('not parked (decoder %s, picture %s, camera %s): normal suspend' % (
                 dec.state, 'seen' if st['video_t'] else 'none', cam))
+            if cam:
+                st['cam_pending'] = True           # refresh the window once the camera has gone
         st['ui'] = common.UI_SUSPENDED
         t_ = time.time()
         rs_end('suspended again')
@@ -670,6 +711,22 @@ def run_view(outdir):
         elif cover is not None and now - st_['cover_t'] >= COVER_EVERY and ui['area'] is not None:
             st_['cover_t'] = now                   # a starting sink fills the window with its colour key
             ui['area'].queue_draw()
+        if st_['ui'] == common.UI_ACTIVE and st_['refresh_t'] is not None:
+            if now - st_['refresh_t'] >= REFRESH_OUT:
+                refresh_back(now)
+        elif st_['ui'] == common.UI_ACTIVE and park_on and now - st_['cam_t'] >= CAMERA_EVERY:
+            st_['cam_t'] = now                     # in front: watch the reverse camera (docs/47 section 10)
+            has_win = ui['win'] is not None and ui['win'].window is not None
+            cam = camera_shown() if has_win and dec.state == 'running' else None
+            if cam and not st_['cam_front']:
+                st_['cam_front'] = True
+                st_['cam_pending'] = True
+                ev('camera window up while CarPlay is in front (no bg)')
+            elif cam is False:
+                st_['cam_front'] = False
+            if st_['cover'] is None and camera_refresh_due(st_['cam_pending'], True, has_win, dec.state, cam):
+                st_['cam_pending'] = False
+                refresh_out(now)
         if st_['ui'] == common.UI_ACTIVE:
             keep_sinks()
             if dec.state == 'running' and s.get('state') == 'video' and \

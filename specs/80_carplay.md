@@ -201,6 +201,11 @@ the rear-display half of the X screen (y + 720) and keeps the decoder, so `resum
 while AppCamera's window is viewable (R); a camera seen while parked, or `PARK_MAX` s parked, turns it
 into the normal suspend. Car-proven 2026-12-11 (53 parks, instant return; the owner: "no issue whatsoever").
 
+**After reverse (1.3.2; docs/47 section 10).** When the camera ended a suspend or a park, or AppCamera was seen
+while CarPlay was in front, the viewer moves its window to the rear half and back (0.3 s, decoder kept) once
+it is in front, the picture counts as up and AppCamera is not viewable (checked every 0.5 s while in front).
+Car 2026-12-20: after reverse the screen showed CarPlay's own page until HOME + Apps did that move by hand.
+
 **Delimiter after each picture (`NATIVE_AUD=1`, the default since 2026-12-12; docs/47 sections 7-8).** cpstream `--aud 1`
 appends an access unit delimiter to every picture. The unit's h264parse ends a picture only when the next
 one starts, so on a still phone screen the last picture (after reverse: the fresh key frame) stays in the
