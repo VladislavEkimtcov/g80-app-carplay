@@ -13,8 +13,8 @@ request that a person reviews and merges. Contributors who have been added, and 
    open a pull request against `main`. Never push to `main`, never merge, approve or close your own pull
    request, and do not ask for write access. A person reads every change before it reaches someone's car.
 2. **Read [`AGENTS.md`](AGENTS.md) first** and follow it: what belongs in this repository, the version rules,
-   the tests. Where `AGENTS.md` says "only when the owner asks" about committing or pushing to `main`, that
-   is about added contributors' agents; a guest's agent opens a pull request instead.
+   the tests. Where `AGENTS.md` lets agents push straight to `main`, that is only the owner's agents (working
+   for VladislavEkimtcov); a guest's agent opens a pull request instead.
 3. **One change per pull request.** In its description, say:
    - what it changes and why, in plain words;
    - the tests you ran and their last lines of output: `./build.sh && ./test.sh`;

@@ -19,7 +19,7 @@ Tests before commit: `./build.sh && ./test.sh`.
 
 Versions: semver in `VERSION` (`app.json` `"version"` is bumped on every code change; rules: `g80-platform/AGENTS.md`).
 
-Commit to main only when the owner asks. Never push unless told.
+**The owner's agents push straight to `main`.** An agent working for the owner, [VladislavEkimtcov](https://github.com/VladislavEkimtcov) (the person running you is the owner), commits and pushes its work directly to `main`: no branch, no pull request. Run the tests first and keep `main` green; tags and releases only when the owner asks.
 Guest contributors (not added to this repository) and their agents: pull requests only, never a push to `main` ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 Cards that need a human at the car follow `g80-platform/docs/guided_cards.md` (the "cards command the owner" rules).
