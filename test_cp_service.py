@@ -230,14 +230,117 @@ def test_live(base):
                                                                   if os.path.isdir(os.path.dirname(L.data)) else ''))
     L.done()
 
-    # WARM_AT_BOOT alone: logged as not supported, exit 0
+    # WARM_AT_BOOT alone: starts fake warmer, stays alive supervising it, reloads config, stops cleanly on quit
     t = tempfile.mkdtemp(dir=base)
-    L = Launcher(t, 'WARM_AT_BOOT=1\n')
+    warm_dir = os.path.join(t, 'warm')
+    fake_warm = os.path.join(t, 'fake_warm.py')
+    write(fake_warm,
+          'import os, signal, sys, time\n'
+          'd = sys.argv[1]\n'
+          'if not os.path.isdir(d): os.makedirs(d)\n'
+          'st = os.path.join(d, "status")\n'
+          'open(st, "w").write("state=warm\\npid=%d\\ndecoder_pid=0\\nrung=mix\\npics=5\\nwid=42\\n" % os.getpid())\n'
+          'quit = [False]\n'
+          'def bye(s, f): quit[0] = True\n'
+          'signal.signal(signal.SIGTERM, bye)\n'
+          'while not quit[0] and not os.path.exists(os.path.join(d, "release")): time.sleep(0.05)\n'
+          'why = "released" if os.path.exists(os.path.join(d, "release")) else "stopped"\n'
+          'open(st, "w").write("state=%s\\npid=%d\\nreason=test\\n" % (why, os.getpid()))\n')
+    L = Launcher(t, 'WARM_AT_BOOT=1\n',
+                 env_extra={'CP_WARM_DIR': warm_dir, 'CP_WARM_CMD': '%s %s' % (PY, fake_warm)})
+    L.serve({}, S.FLUSH_GAP_S + 0.8)
+    check('warm: service stayed alive with WARM_AT_BOOT=1', L.p.poll() is None)
+    check('warm: ready logged', 'boot warm ready (rung=mix pics=5 wid=42)' in L.log(), L.log())
+    check('warm: rear-display half noted', 'rear-display half' in L.log(), L.log())
+    # live reload: flipping WARM_AT_BOOT to 0 stops the warmer and exits cleanly (since CARPLAY_ON_PLUG=0)
+    time.sleep(0.05)
+    write(os.path.join(L.data, 'config.txt'), 'WARM_AT_BOOT=0\nCARPLAY_ON_PLUG=0\n')
+    os.utime(os.path.join(L.data, 'config.txt'), (time.time() + 2, time.time() + 2))
     rc = L.wait_exit(10)
-    check('warm: exit 0', rc == 0, 'rc=%r' % rc)
-    check('warm: asked rw then ro for its log', L.got == ['rw', 'ro'], repr(L.got))
-    check('warm: "not supported yet" logged', 'WARM_AT_BOOT: not supported yet' in L.log(), L.log())
+    check('warm: live reload to 0/0 exits 0', rc == 0, 'rc=%r log=%s' % (rc, L.log()))
+    check('warm: warmer stopped on toggle off', 'boot warm stopped (disabled)' in L.log(), L.log())
     L.done()
+
+    # WARM_AT_BOOT pure tests (cp_warm.py helpers)
+    import cp_warm as CW
+    check('warm_action: keep', CW.warm_action(False, False, False) == 'keep')
+    check('warm_action: camera yields', CW.warm_action(True, False, False) == 'camera-yield')
+    check('warm_action: camera error yields (fail safe)', CW.warm_action(None, False, False) == 'camera-yield')
+    check('warm_action: release', CW.warm_action(False, True, False) == 'release')
+    check('warm_action: stop wins', CW.warm_action(False, True, True) == 'stop')
+    wd = tempfile.mkdtemp(dir=base)
+    CW.write_warm_status(wd, 'stopped', reason='x')
+    check('release_boot_warm: stopped -> none', CW.release_boot_warm(wd) == 'none')
+    # a stale status naming a live process that is NOT a warmer (pid reused): root must not signal it
+    other = subprocess.Popen([PY, '-c', 'import time; time.sleep(10)'])
+    try:
+        CW.write_warm_status(wd, 'warm', rung='mix', pics=5, wid=7)
+        txt = open(CW.status_path(wd)).read().replace('pid=%d' % os.getpid(), 'pid=%d' % other.pid)
+        write(CW.status_path(wd), txt)
+        res = CW.release_boot_warm(wd, wait_s=0.5)
+        time.sleep(0.2)
+        check('release_boot_warm: stale pid of another process -> none, not signalled',
+              res == 'none' and other.poll() is None, 'res=%r rc=%r' % (res, other.poll()))
+    finally:
+        if other.poll() is None:
+            other.kill()
+            other.wait()
+    # an orphaned decoder (its warmer died) is killed; a non-gst pid in decoder_pid is left alone
+    dec = subprocess.Popen([PY, '-c', 'import time; time.sleep(10)', 'gst-launch-0.10'])
+    other = subprocess.Popen([PY, '-c', 'import time; time.sleep(10)'])
+    try:
+        CW.write_warm_status(wd, 'warm', decoder_pid=other.pid)
+        check('kill_orphan_decoder: non-gst pid left alone', CW.kill_orphan_decoder(wd) is False and other.poll() is None)
+        CW.write_warm_status(wd, 'warm', decoder_pid=dec.pid)
+        killed = CW.kill_orphan_decoder(wd)
+        time.sleep(0.2)
+        check('kill_orphan_decoder: gst decoder killed', killed is True and dec.poll() is not None,
+              'killed=%r rc=%r' % (killed, dec.poll()))
+    finally:
+        for p_ in (dec, other):
+            if p_.poll() is None:
+                p_.kill()
+                p_.wait()
+    proc = subprocess.Popen([PY, '-c', 'import time; time.sleep(10)', 'cp_warm.py'])
+    try:
+        CW.write_warm_status(wd, 'warm', rung='mix', pics=5, wid=7)
+        # overwrite pid with the live child pid so release_boot_warm actually terminates it
+        txt = open(CW.status_path(wd)).read().replace('pid=%d' % os.getpid(), 'pid=%d' % proc.pid)
+        write(CW.status_path(wd), txt)
+        res = CW.release_boot_warm(wd, wait_s=3.0)
+        check('release_boot_warm: warm -> warm and stops proc', res == 'warm' and proc.poll() is not None,
+              'res=%r rc=%r' % (res, proc.poll()))
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+    # supervisor: reverse engaged at boot (camera up when the warmer starts) is not a failure; after the
+    # decoder started, camera yields are capped (WARM_MAX_RETRIES)
+    class _Log(object):
+        def __init__(self):
+            self.lines = []
+
+        def add(self, l):
+            self.lines.append(l)
+
+    class _Done(object):
+        pid = 1
+
+        def poll(self):
+            return 0
+    sup = S.WarmSupervisor(base, wd, _Log())
+    for i in range(S.WARM_MAX_RETRIES + 3):
+        CW.write_warm_status(wd, 'camera-yield', reason='camera-at-start')
+        sup.proc = _Done()
+        sup.tick(1000.0 + i * 10, True, True, {})
+    check('supervisor: camera at start never gives up early', not sup.failed and sup.idle_yields == S.WARM_MAX_RETRIES + 3,
+          'failed=%r idle=%r' % (sup.failed, sup.idle_yields))
+    for i in range(S.WARM_MAX_RETRIES + 1):
+        CW.write_warm_status(wd, 'camera-yield', reason='camera-up')
+        sup.proc = _Done()
+        sup.tick(2000.0 + i * 10, True, True, {})
+    check('supervisor: camera yields while warm are capped', sup.failed, repr(sup.log.lines[-3:]))
 
     # CARPLAY_ON_PLUG=1 (from the Documents copy): plug-in = open; busy logged, not looped; quit = exit 0
     t = tempfile.mkdtemp(dir=base)

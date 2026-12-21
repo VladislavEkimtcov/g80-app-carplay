@@ -350,6 +350,7 @@ class App(object):
             else:
                 self.screen = NoScreen()
             self.send('ready')
+            self.send_menu_labels()
             self.show('starting')
             self.start_engine()
         elif c == 'ping':
@@ -372,8 +373,51 @@ class App(object):
             if m[1] == 'hud-clear':             # MENU > Clear navi arrow (app.json menu_item, launcher 1.5.0)
                 self.log('menu: clear navi arrow')
                 self.to_engine('hud-clear')
+            elif m[1] in P.TOGGLE_BY_ID:
+                self.toggle_setting(m[1])
             else:
                 self.log('menu: unknown item %s' % m[1])
+
+    def send_menu_labels(self):
+        for mid, key, _ in P.MENU_TOGGLES:
+            label = P.menu_toggle_label(mid, self.cfg.get(key, 0) == 1)
+            if label:
+                self.send('menu-label %s %s' % (mid, label))
+
+    def save_config_updates(self, updates):
+        path = os.path.join(self.data_dir, 'config.txt')
+        try:
+            text = open(path).read() if os.path.exists(path) else ''
+        except (IOError, OSError):
+            text = ''
+        new_text = P.update_config_text(text, updates)
+        try:
+            if not os.path.isdir(self.data_dir):
+                os.makedirs(self.data_dir)
+            tmp = path + '.tmp'
+            f = open(tmp, 'w')
+            try:
+                f.write(new_text)
+                f.flush()
+                os.fsync(f.fileno())
+            finally:
+                f.close()
+            os.rename(tmp, path)
+            return True
+        except (IOError, OSError) as e:
+            self.log('config save failed: %r' % (e,))
+            return False
+
+    def toggle_setting(self, menu_id):
+        mid, key, _ = P.TOGGLE_BY_ID[menu_id]
+        new_val = 0 if self.cfg.get(key, 0) == 1 else 1
+        self.cfg[key] = new_val
+        ok = self.save_config_updates({key: new_val})
+        label = P.menu_toggle_label(mid, new_val == 1)
+        if label:
+            self.send('menu-label %s %s' % (mid, label))
+        self.to_engine('set %s %d' % (key, new_val))
+        self.log('menu: %s=%d (%s)' % (key, new_val, 'saved' if ok else 'not saved'))
 
     def on_key(self, name, status, n):
         act = P.key_action(name, status, n)

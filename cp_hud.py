@@ -102,6 +102,36 @@ def maneuver_kind(t, driving_side=None):
     return _KIND_OF.get(name, 'straight')
 
 
+# What the HUD says when the phone names no street (owner 2026-12-20: like Google Maps, "Turn right" beats a
+# blank). At most TEXT_MAX (32) UTF-16 units; kept short for the HUD line.
+_PHRASE_OF = {
+    'no-turn': u'Continue', 'left': u'Turn left', 'right': u'Turn right', 'straight': u'Continue straight',
+    'u-turn': u'Make a U-turn', 'follow-road': u'Follow the road', 'enter-roundabout': u'Enter the roundabout',
+    'exit-roundabout': u'Exit the roundabout', 'off-ramp': u'Take the exit', 'on-ramp': u'Take the ramp',
+    'arrive-end-of-navigation': u'Arrive at destination', 'start-route': u'Head to the route',
+    'arrive': u'Arrive at destination', 'keep-left': u'Keep left', 'keep-right': u'Keep right',
+    'enter-ferry': u'Take the ferry', 'exit-ferry': u'Leave the ferry', 'change-ferry': u'Change ferry',
+    'start-route-u-turn': u'Make a U-turn', 'u-turn-at-roundabout': u'U-turn at the roundabout',
+    'left-at-end': u'Turn left at the end', 'right-at-end': u'Turn right at the end',
+    'off-ramp-left': u'Take the exit on the left', 'off-ramp-right': u'Take the exit on the right',
+    'arrive-left': u'Destination on the left', 'arrive-right': u'Destination on the right',
+    'u-turn-when-possible': u'U-turn when possible', 'arrive-end-of-directions': u'Arrive at destination',
+    'sharp-left': u'Sharp left', 'sharp-right': u'Sharp right', 'slight-left': u'Slight left',
+    'slight-right': u'Slight right', 'change-highway': u'Change highway',
+    'change-highway-left': u'Keep left to change highway', 'change-highway-right': u'Keep right to change highway'}
+_ORDINAL = {1: u'1st', 2: u'2nd', 3: u'3rd'}
+
+
+def maneuver_phrase(t):
+    """The words for an iAP2 maneuver type number, for the HUD street line when the phone sends no street:
+    "Turn right", "Take the 2nd exit" (roundabout exit n), "Continue" for an unknown number."""
+    name = maneuver_name(t)
+    if name.startswith('roundabout-exit-'):
+        n = int(name[len('roundabout-exit-'):])
+        return u'Take the %s exit' % _ORDINAL.get(n, u'%dth' % n)
+    return _PHRASE_OF.get(name, u'Continue')
+
+
 def _uint(b):
     v = 0
     for x in b:
@@ -1125,10 +1155,13 @@ class Relay(object):
 
     def _street(self, g):
         """The next street on the HUD (CAN-TP F0) for <g>: the phone's road after the maneuver while guiding,
-        cleared when guidance ends. Sent on change only; a clear only after a street of ours."""
+        cleared when guidance ends. Sent on change only; a clear only after a street of ours. A maneuver with
+        no street (or only blanks) shows its name instead ("Turn right"), never an empty line."""
         if self.street is None:
             return
-        text = (g.road or u'') if (g.active and g.kind != 'arrived') else u''
+        text = u''
+        if g.active and g.kind != 'arrived':
+            text = (g.road or u'').strip() or maneuver_phrase(g.mtype)
         if cp_tp is not None:
             text = text[:cp_tp.TEXT_MAX]
         if text == (self.street_text or u''):

@@ -13,20 +13,27 @@ and acts on two of them:
   the CarPlay engine runs or within ENGINE_QUIET_S after it ended (that is the engine's own switch back to
   host mode, e.g. after "Stop CarPlay"), and an iPhone already there when a crashed service is restarted.
   The launcher never interrupts the owner: another app open, Settings on the screen = "busy", dropped.
-* WARM_AT_BOOT=1: NOT SUPPORTED YET (logged once, nothing done; WARM_REASON says why).
+* WARM_AT_BOOT=1: start cp_warm.py to prewarm the MSVDX decoder out of sight in the bottom (rear-display)
+  half of the 1280x1440 X screen (y = 720, car-proven by PARK=1) and keep it parked there until CarPlay
+  starts (or reverse camera AppCamera appears, or WARM_AT_BOOT is turned off). The clip is copied into RAM
+  (/tmp/g80carplay_warm) so pulling the card never holds an open handle on it.
 
 Both 0: nothing at all - no line to the launcher, no write - exit 0 (the launcher does not restart a
-service that exits 0). The log goes to Documents/carplay/service.log (64 KB + one old file): lines are kept
-in memory and written in small batches, each inside an "rw" ... "ro" window from the launcher, so the card
-is read-only the rest of the time. Python 2.6 (the head unit) and 3 (host tests).
+service that exits 0). While running, the service also reloads Documents/carplay/config.txt when its mtime
+changes (so MENU toggles apply live). The log goes to Documents/carplay/service.log (64 KB + one old file):
+lines are kept in memory and written in small batches, each inside an "rw" ... "ro" window from the launcher,
+so the card is read-only the rest of the time. Python 2.6 (the head unit) and 3 (host tests).
 
 Test hooks: CP_USB_ROOT (stands in for /sys/bus/usb/devices), CP_ENGINE_PID (the engine's pid file),
-CP_SVC_POLL (seconds between looks), CP_SVC_QUIET (ENGINE_QUIET_S).
+CP_WARM_DIR (stands in for /tmp/g80carplay_warm), CP_WARM_CMD (replaces cp_warm.py), CP_SVC_POLL (seconds
+between looks), CP_SVC_QUIET (ENGINE_QUIET_S).
 """
 import errno
 import os
 import select
+import shutil
 import socket
+import subprocess
 import sys
 import time
 
@@ -36,11 +43,29 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import cp_proto as P  # noqa: E402
 
+
+def read_kv(path):
+    """Tiny KEY=VALUE reader (avoids importing x15_common at boot when both options are 0)."""
+    out = {}
+    try:
+        for line in open(path).read().splitlines():
+            if '=' in line:
+                k, v = line.split('=', 1)
+                out[k.strip()] = v.strip()
+    except (IOError, OSError):
+        pass
+    return out
+
 PHONE_VENDOR = '05ac'
 CONSOLE_PORT = '1-1'                   # the car's console port (type 17, excursion 1; docs/47)
 POLL_S = 1.0
 ENGINE_QUIET_S = 10.0
 ENGINE_PID = '/tmp/g80carplay/engine.pid'
+WARM_DIR = '/tmp/g80carplay_warm'
+WARM_CAM_RETRY_S = 5.0
+WARM_MAX_RETRIES = 3
+WARM_MAX_FAILS = 2
+WARM_MAX_IDLE_YIELDS = 60                # camera up when the warmer starts (nothing started): 60 x 5 s
 LOG_CAP = 64 * 1024
 LOG_KEEP = 200                         # lines kept in memory while the card cannot be written
 FLUSH_GAP_S = 5.0
@@ -48,10 +73,6 @@ FLUSH_RETRY_S = 60.0
 REQ_TIMEOUT_S = 6.0
 OPEN_RETRIES = 2                       # a transient "busy" (too-soon, starting) is asked again 3 s later
 OPEN_RETRY_S = 3.0
-WARM_REASON = ('not supported yet: the only known way to run the MSVDX decoder (MixVideoDecoderH264 ! '
-               'MixVideoSink) draws on the video plane over every screen, even for a hidden window '
-               '(docs/38 section 4b), a decode-only pipeline was never measured on the car, and the decoder '
-               'is started as root by the engine; nothing was done')
 
 
 def load_config(app_dir, data_dir, notes=None):
@@ -234,9 +255,199 @@ class SvcLog(object):
         return True
 
 
+def config_mtime(data_dir):
+    if not data_dir:
+        return None
+    try:
+        return os.stat(os.path.join(data_dir, 'config.txt')).st_mtime
+    except OSError:
+        return None
+
+
+class WarmSupervisor(object):
+    """Starts and supervises cp_warm.py (out-of-sight MSVDX prewarmer at y = 720)."""
+
+    def __init__(self, app_dir, warm_dir, log, warm_cmd=None):
+        self.app_dir = app_dir
+        self.warm_dir = warm_dir
+        self.log = log
+        self.warm_cmd = warm_cmd
+        self.proc = None
+        self.released = False
+        self.failed = False
+        self.cam_retries = 0
+        self.idle_yields = 0
+        self.fails = 0
+        self.retry_at = 0.0
+        self.last_state = ''
+
+    def reset(self):
+        self.released = False
+        self.failed = False
+        self.cam_retries = 0
+        self.idle_yields = 0
+        self.fails = 0
+        self.retry_at = 0.0
+
+    def _prepare_dir(self):
+        if not os.path.isdir(self.warm_dir):
+            os.makedirs(self.warm_dir)
+        try:
+            os.chmod(self.warm_dir, 0o755)
+        except OSError:
+            pass
+        rel = os.path.join(self.warm_dir, 'release')
+        if os.path.exists(rel):
+            try:
+                os.remove(rel)
+            except OSError:
+                pass
+        src_clip = os.path.join(self.app_dir, 'data', 'prewarm.h264')
+        dst_clip = os.path.join(self.warm_dir, 'prewarm.h264')
+        if os.path.exists(src_clip) and not os.path.exists(dst_clip):
+            shutil.copy(src_clip, dst_clip)
+        reg = os.path.join(self.warm_dir, 'registry.bin')
+        if os.path.exists('/app/bin/gst-registry') and not os.path.exists(reg):
+            try:
+                shutil.copy('/app/bin/gst-registry', reg)
+            except (IOError, OSError):
+                pass
+        return dst_clip, reg
+
+    def start(self, cfg, now):
+        if self.proc is not None and self.proc.poll() is None:
+            return True
+        try:
+            clip, reg = self._prepare_dir()
+        except (IOError, OSError) as e:
+            self.log.add('boot warm: failed to prepare %s: %r' % (self.warm_dir, e))
+            self.failed = True
+            return False
+        if not os.path.exists(clip) and not self.warm_cmd:
+            self.log.add('boot warm: missing prewarm clip %s' % clip)
+            self.failed = True
+            return False
+        env = dict(os.environ)
+        env['CP_WARM_DIR'] = self.warm_dir
+        env['DISPLAY'] = env.get('DISPLAY') or ':0'
+        if 'XAUTHORITY' not in env and os.path.exists('/home/meego/.Xauthority'):
+            env['XAUTHORITY'] = '/home/meego/.Xauthority'
+        if os.path.exists(reg):
+            env['GST_REGISTRY'] = reg
+        env['PYTHONPATH'] = os.path.join(self.app_dir, 'lib')
+        if self.warm_cmd:
+            cmd = self.warm_cmd.split() + [self.warm_dir, clip, str(cfg['PREWARM_SECS']), str(cfg['PREWARM_PICS'])]
+        else:
+            cmd = [sys.executable or 'python', '-B', os.path.join(HERE, 'cp_warm.py'),
+                   self.warm_dir, clip, str(cfg['PREWARM_SECS']), str(cfg['PREWARM_PICS'])]
+        try:
+            devnull = open(os.devnull, 'w')
+            try:
+                self.proc = subprocess.Popen(cmd, stdin=open(os.devnull), stdout=devnull, stderr=devnull,
+                                             env=env, cwd='/', close_fds=True)
+            finally:
+                devnull.close()
+        except (IOError, OSError) as e:
+            self.log.add('boot warm: start failed: %r' % (e,))
+            self.fails += 1
+            self.failed = (self.fails >= WARM_MAX_FAILS)
+            self.retry_at = now + WARM_CAM_RETRY_S
+            return False
+        self.log.add('boot warm started (pid %d, dir %s)' % (self.proc.pid, self.warm_dir))
+        self.last_state = 'starting'
+        return True
+
+    def stop(self, reason):
+        if self.proc is None:
+            return
+        try:
+            f = open(os.path.join(self.warm_dir, 'release'), 'w')
+            f.write(reason + '\n')
+            f.close()
+        except (IOError, OSError):
+            pass
+        p = self.proc
+        if p.poll() is None:
+            try:
+                p.terminate()
+            except OSError:
+                pass
+            end = time.time() + 2.0        # its own shutdown kills the decoder (<= 0.8 s) first
+            while p.poll() is None and time.time() < end:
+                time.sleep(0.05)
+            if p.poll() is None:
+                try:
+                    p.kill()
+                    p.wait()
+                except OSError:
+                    pass
+        self.proc = None
+        self.last_state = 'stopped'
+        self.reap_decoder()
+        self.log.add('boot warm stopped (%s)' % reason)
+
+    def reap_decoder(self):
+        """A warmer that died (or was killed) without its shutdown leaves its gst decoder running with no
+        window: kill it, it must not keep the video plane."""
+        try:
+            import cp_warm
+            if cp_warm.kill_orphan_decoder(self.warm_dir):
+                self.log.add('boot warm: killed the orphaned decoder')
+        except Exception as e:
+            self.log.add('boot warm: decoder check failed: %r' % (e,))
+
+    def tick(self, now, enabled, engine_running, cfg):
+        if not enabled:
+            if self.proc is not None:
+                self.stop('disabled')
+            self.reset()
+            return
+        if self.proc is not None:
+            st = read_kv(os.path.join(self.warm_dir, 'status'))
+            cur = st.get('state', '')
+            if cur and cur != self.last_state:
+                self.last_state = cur
+                if cur == 'warm':
+                    self.log.add('boot warm ready (rung=%s pics=%s wid=%s)' % (
+                        st.get('rung', '?'), st.get('pics', '0'), st.get('wid', '?')))
+            rc = self.proc.poll()
+            if rc is not None:
+                self.proc = None
+                why = st.get('reason', '')
+                self.log.add('boot warm exited (rc=%d state=%s reason=%s)' % (rc, cur or '?', why or '-'))
+                if cur not in ('released', 'stopped', 'camera-yield', 'failed'):
+                    self.reap_decoder()            # died mid-way (crash, kill): no shutdown of its own
+                if cur == 'released':
+                    self.released = True
+                elif cur == 'camera-yield' and why in ('camera-at-start', 'camera-check-at-start') \
+                        and self.idle_yields < WARM_MAX_IDLE_YIELDS:
+                    # reverse at boot (backing out): nothing was started, so this is no failure; look again
+                    # in 5 s rather than giving up for the drive after three looks
+                    self.idle_yields += 1
+                    self.retry_at = now + WARM_CAM_RETRY_S
+                elif cur == 'camera-yield':
+                    self.cam_retries += 1
+                    if self.cam_retries <= WARM_MAX_RETRIES:
+                        self.retry_at = now + WARM_CAM_RETRY_S
+                    else:
+                        self.failed = True
+                        self.log.add('boot warm: camera yield limit reached for this boot')
+                else:
+                    self.fails += 1
+                    if self.fails >= WARM_MAX_FAILS:
+                        self.failed = True
+                    else:
+                        self.retry_at = now + WARM_CAM_RETRY_S
+            return
+        if engine_running:
+            return
+        if not self.released and not self.failed and now >= self.retry_at:
+            self.start(cfg, now)
+
+
 class Service(object):
     def __init__(self, chan, app_dir, data_dir, run=1, usb_root=None, engine_pid=None, poll_s=POLL_S,
-                 quiet_s=ENGINE_QUIET_S):
+                 quiet_s=ENGINE_QUIET_S, warm_dir=None, warm_cmd=None):
         self.chan = chan
         self.app_dir, self.data_dir = app_dir, data_dir
         self.run_no = run
@@ -246,9 +457,29 @@ class Service(object):
         self.log = SvcLog(data_dir)
         self.notes = []
         self.cfg = load_config(app_dir, data_dir, self.notes)
+        self.cfg_mtime = config_mtime(data_dir)
         self.watch = PlugWatch(run > 1, quiet_s)
+        self.warmer = WarmSupervisor(app_dir, warm_dir or os.environ.get('CP_WARM_DIR') or WARM_DIR,
+                                     self.log, warm_cmd=warm_cmd or os.environ.get('CP_WARM_CMD') or None)
         self.quitting = False
         self.retry = None                  # (time, tries left) for a transient busy
+
+    def maybe_reload_config(self):
+        mt = config_mtime(self.data_dir)
+        if mt == self.cfg_mtime:
+            return
+        self.cfg_mtime = mt
+        notes = []
+        new_cfg = load_config(self.app_dir, self.data_dir, notes)
+        old_plug, old_warm = self.cfg['CARPLAY_ON_PLUG'], self.cfg['WARM_AT_BOOT']
+        self.cfg = new_cfg
+        for n in notes:
+            self.log.add(n)
+        if new_cfg['CARPLAY_ON_PLUG'] != old_plug or new_cfg['WARM_AT_BOOT'] != old_warm:
+            self.log.add('config reloaded: CARPLAY_ON_PLUG=%d WARM_AT_BOOT=%d' % (
+                new_cfg['CARPLAY_ON_PLUG'], new_cfg['WARM_AT_BOOT']))
+            if new_cfg['WARM_AT_BOOT'] == 1 and old_warm == 0:
+                self.warmer.reset()
 
     def on_other(self, line):
         if line == 'quit':
@@ -282,32 +513,41 @@ class Service(object):
         self.log.add('service start %d: CARPLAY_ON_PLUG=%d WARM_AT_BOOT=%d' % (self.run_no, on_plug, warm))
         for n in self.notes:
             self.log.add(n)
-        if warm and self.run_no == 1:
-            self.log.add('WARM_AT_BOOT: ' + WARM_REASON)
-        if not on_plug:
-            self.flush(force=True)
-            return 0
-        self.log.add('watching the console port %s for an iPhone (vendor %s)' % (CONSOLE_PORT, PHONE_VENDOR))
+        if on_plug:
+            self.log.add('watching the console port %s for an iPhone (vendor %s)' % (CONSOLE_PORT, PHONE_VENDOR))
+        if warm:
+            self.log.add('boot warm enabled (rear-display half, y=720)')
         self.flush(force=True)
         while not self.quitting and not self.chan.eof:
             now = time.time()
-            present = phone_on_port(self.usb_root)
-            ev = self.watch.step(present, engine_alive(self.engine_pid), now)
-            if ev is not None and ev[0] == 'open':
-                self.retry = None
-                self.ask_open(ev[1])
-            elif ev is not None:
-                self.log.add(ev[1])
-                if not present:
+            self.maybe_reload_config()
+            on_plug, warm = self.cfg['CARPLAY_ON_PLUG'] == 1, self.cfg['WARM_AT_BOOT'] == 1
+            if not on_plug and not warm:
+                self.warmer.stop('disabled')
+                self.log.add('both CARPLAY_ON_PLUG and WARM_AT_BOOT are 0: exiting')
+                self.flush(force=True)
+                return 0
+            eng = engine_alive(self.engine_pid)
+            self.warmer.tick(now, warm, eng, self.cfg)
+            if on_plug:
+                present = phone_on_port(self.usb_root)
+                ev = self.watch.step(present, eng, now)
+                if ev is not None and ev[0] == 'open':
                     self.retry = None
-            if self.retry is not None and present and now >= self.retry[0]:
-                self.ask_open('asking again')
+                    self.ask_open(ev[1])
+                elif ev is not None:
+                    self.log.add(ev[1])
+                    if not present:
+                        self.retry = None
+                if self.retry is not None and present and now >= self.retry[0]:
+                    self.ask_open('asking again')
             self.flush()
             end = now + self.poll_s
             while not self.quitting and not self.chan.eof and time.time() < end:
                 self.chan.poll(end - time.time())
                 while self.chan.lines:
                     self.on_other(self.chan.lines.pop(0))
+        self.warmer.stop('quit' if self.quitting else 'launcher-gone')
         self.log.add('service end (%s)' % ('quit' if self.quitting else 'launcher gone'))
         if not self.chan.eof:
             self.flush(force=True)

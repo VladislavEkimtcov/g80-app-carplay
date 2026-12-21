@@ -271,8 +271,23 @@ def test_port_pure():
     aj = json.load(open(os.path.join(HERE, 'app.json')))
     check(aj.get('fullscreen') is True and aj.get('close_label') == 'Stop CarPlay' and aj.get('resident') is True,
           'app.json: fullscreen, resident, menu item Stop CarPlay (spec 30 section 5.2)')
+    check(P.parse_app_line('set RIDE_OUT 0') == ('set', 'RIDE_OUT', 0), 'app line: set RIDE_OUT 0')
+    check(P.parse_app_line('set WARM_AT_BOOT 1') == ('set', 'WARM_AT_BOOT', 1), 'app line: set WARM_AT_BOOT 1')
+    check(P.parse_app_line('set UNKNOWN 1') is None, 'app line: unknown set rejected')
+    check(P.parse_app_line('set RIDE_OUT 2') is None, 'app line: invalid set value rejected')
+    check(P.menu_toggle_label('ride-out', True) == 'Bad cable guard: On', 'menu_toggle_label on')
+    check(P.menu_toggle_label('ride-out', False) == 'Bad cable guard: Off', 'menu_toggle_label off')
+    check(P.menu_toggle_label('on-plug', True) == 'Auto-start on plug: On', 'menu_toggle_label on-plug')
+    check(P.menu_toggle_label('warm-boot', False) == 'Prewarm at boot: Off', 'menu_toggle_label warm-boot')
+    upd = P.update_config_text('# keep\nRIDE_OUT=1 # note\nFOO=bar\n', {'RIDE_OUT': 0, 'WARM_AT_BOOT': 1})
+    check('# keep\n' in upd and 'RIDE_OUT=0 # note' in upd and 'FOO=bar\n' in upd and 'WARM_AT_BOOT=1\n' in upd,
+          'update_config_text keeps comments and appends missing keys: %r' % (upd,))
     check(aj.get('menu_item') == {'id': 'hud-clear', 'label': 'Clear navi arrow'},
           'app.json: MENU item Clear navi arrow (launcher 1.5.0)')
+    check([it['id'] for it in aj.get('menu_items', [])] == ['hud-clear', 'ride-out', 'on-plug', 'warm-boot'],
+          'app.json: menu_items lists hud-clear and the 3 toggles')
+    check(all([len(P.menu_toggle_label(mid, v)) <= 30 for mid, _, _ in P.MENU_TOGGLES for v in (True, False)]),
+          'app.json: all toggle menu labels fit within 30 chars')
     check("'HUD_DUMP': self.data_dir or ''" in src_e, 'engine: the relay dumps into Documents/carplay')
     src = open(os.path.join(HERE, 'cp_engine.py')).read()
     check("'NATIVE_AUD': self.cfg['NATIVE_AUD']" in src and "'PIC_COUNT': self.cfg['PIC_COUNT']" in src,
@@ -502,7 +517,7 @@ class Rig(object):
         for d in ('bin', 'lib', 'data'):
             os.makedirs(os.path.join(self.app, d))
         os.makedirs(self.data)
-        for f in ('cp_proto.py', 'cp_engine.py', 'cp_app.py'):
+        for f in ('cp_proto.py', 'cp_engine.py', 'cp_app.py', 'cp_warm.py'):
             shutil.copy(os.path.join(HERE, f), os.path.join(self.app, 'lib', f))
         shutil.copy(os.path.join(G80_PLATFORM, 'sdk', 'python', 'g80guide', 'x15_common.py'),
                     os.path.join(self.app, 'lib'))
@@ -1063,6 +1078,9 @@ def test_adapter():
             a.sendall((line + '\n').encode())
         say('hello g80app/1 en 1280 720')       # fullscreen (launcher 1.4.0)
         check(lines('ready', 3), 'adapter: ready right after hello')
+        check(lines('menu-label ride-out Bad cable guard: On', 2), 'adapter: sends initial ride-out label')
+        check(lines('menu-label on-plug Auto-start on plug: Off', 2), 'adapter: sends initial on-plug label')
+        check(lines('menu-label warm-boot Prewarm at boot: Off', 2), 'adapter: sends initial warm-boot label')
         check(lines('title Plug in iPhone'), 'adapter: tile says Plug in iPhone')
         say('ping 5')
         check(lines('pong 5', 2), 'adapter: ping answered')
@@ -1084,6 +1102,16 @@ def test_adapter():
         check(r.wait_event('receiver key J 3'), 'adapter: jog -> engine -> receiver')
         say('menu hud-clear')                  # MENU > Clear navi arrow (launcher 1.5.0)
         check(r.wait_event('receiver key H clear'), 'adapter: menu hud-clear -> engine -> receiver H clear')
+        say('menu ride-out')                   # MENU > Bad cable guard toggle (launcher 1.7.0)
+        check(lines('menu-label ride-out Bad cable guard: Off', 2), 'adapter: ride-out toggled Off')
+        time.sleep(0.3)
+        check('setting: RIDE_OUT=0' in r.carplay_log(), 'adapter: engine got set RIDE_OUT 0')
+        cfg_txt = open(os.path.join(r.data, 'config.txt')).read()
+        check('RIDE_OUT=0' in cfg_txt, 'adapter: RIDE_OUT=0 saved to Documents/carplay/config.txt')
+        say('menu warm-boot')
+        check(lines('menu-label warm-boot Prewarm at boot: On', 2), 'adapter: warm-boot toggled On')
+        cfg_txt = open(os.path.join(r.data, 'config.txt')).read()
+        check('WARM_AT_BOOT=1' in cfg_txt, 'adapter: WARM_AT_BOOT=1 saved to Documents/carplay/config.txt')
         say('key back long')                   # held BACK: nothing (it parks on the press only)
         say('quit')                            # the launcher menu's Stop CarPlay
         check(r.wait_event('roleswitch switch back', 15), 'Stop CarPlay (quit): the session is torn down')
@@ -1099,6 +1127,36 @@ def test_adapter():
         r.done()
 
 
+def test_engine_boot_warm():
+    """WARM_AT_BOOT handoff: when cp_warm is warm at session start, engine releases it and skips prewarm."""
+    wdir = tempfile.mkdtemp(prefix='cp_warm_test.')
+    wp = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(10)', 'cp_warm.py'])
+    r = Rig('PREWARM=1\nOVERLAP=1\n')
+    try:
+        import cp_warm as CW
+        CW.write_warm_status(wdir, 'warm', rung='mix', pics=5, wid=99)
+        txt = open(CW.status_path(wdir)).read().replace('pid=%d' % os.getpid(), 'pid=%d' % wp.pid)
+        open(CW.status_path(wdir), 'w').write(txt)
+        r.env['CP_WARM_DIR'] = wdir
+        r.plug()
+        r.start_engine()
+        r.send('fg')
+        check(r.expect('state live', 15), 'boot warm: session goes live')
+        check(wp.poll() is not None, 'boot warm: warmer process released')
+        log = r.carplay_log()
+        check('chip already warmed at boot' in log, 'boot warm: engine logged boot-warm handoff')
+        check('pre-warm: the decoder starts before the role switch' not in log,
+              'boot warm: redundant in-session prewarm skipped')
+        r.send('quit')
+        check(r.expect('bye', 15), 'boot warm: quit -> bye')
+    finally:
+        if wp.poll() is None:
+            wp.kill()
+            wp.wait()
+        r.done()
+        shutil.rmtree(wdir, ignore_errors=True)
+
+
 def main(argv):
     test_proto()
     test_view_shape()
@@ -1111,6 +1169,7 @@ def main(argv):
         test_engine_speedup()
         test_engine_port()
         test_engine_ride_out()
+        test_engine_boot_warm()
         test_engine_x25()
         test_adapter()
     print('\ntest_carplay: %d passed, %d failed' % (RESULTS['pass'], RESULTS['fail']))

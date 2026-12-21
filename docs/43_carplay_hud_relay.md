@@ -845,6 +845,11 @@ After Excursion 23 (docs/51 §8) the relay writes three more things, all switcha
   text after the last " onto " of the description, cut at " toward " (`road_from_description`; English only, no
   " onto " = no street). Apple Maps fills AfterManeuverRoadName, which always wins. A "Clear navi arrow" dump
   during a drive shows both fields per maneuver (`description=`, `road=`), which settles what each app sends.
+* **No street at all (owner, 2026-12-20):** a turn with an empty road name and no " onto " in the description
+  left the HUD street line blank, which looked broken. Like Google Maps, the relay now puts the maneuver's name
+  there instead (`maneuver_phrase`: "Turn right", "Keep left", "Take the 2nd exit", "Destination on the
+  right"; an unknown type says "Continue"). Order: AfterManeuverRoadName, then the description's " onto "
+  street, then the maneuver name. Every phrase fits the 32-unit F0 limit (`t_maneuver_phrase`).
 * **Tests (2026-12-13):** `test_cp_hud.py` 334 checks on Python 2.7 and 3.11 (`t_extras_encoder`,
   `t_relay_extras`, `t_road_fallback`, `t_cp_tp`). `hud_emulator_e2e.sh --navi` **21/21** on instance 9, overlay `navi_probe`, with
   the OEM map card: guest Python 2.6, real UISM, AppNavi and micom manager. 0x123 `…0F21` at 500 ft and `FF` on

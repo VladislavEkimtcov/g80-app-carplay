@@ -42,7 +42,7 @@ chmod 755 "$OUT/bin/carplay" "$OUT/bin/cp_root.sh" "$OUT/bin/carplay-service"
 bash -n "$OUT/bin/cp_root.sh"; sh -n "$OUT/bin/carplay"; sh -n "$OUT/bin/carplay-service"
 
 # python: app + vendored receiver chain + g80guide from G80_PLATFORM
-cp "$D"/cp_proto.py "$D"/cp_app.py "$D"/cp_engine.py "$D"/cp_view.py "$D"/cp_hud.py "$D"/cp_tp.py "$D"/cp_service.py "$OUT/lib/"
+cp "$D"/cp_proto.py "$D"/cp_app.py "$D"/cp_engine.py "$D"/cp_view.py "$D"/cp_hud.py "$D"/cp_tp.py "$D"/cp_service.py "$D"/cp_warm.py "$OUT/lib/"
 cp "$GUIDE/x15_common.py" "$GUIDE/x15_guide.py" "$OUT/lib/"
 cp "$LIB/x15_live.py" "$LIB/x15_view.py" "$LIB/x14_live.py" \
    "$LIB/x8_receiver.py" "$LIB/cp_crypto.py" "$LIB/bplist.py" \
@@ -50,7 +50,7 @@ cp "$LIB/x15_live.py" "$LIB/x15_view.py" "$LIB/x14_live.py" \
    "$LIB/osd.py" "$LIB/iap2auth.py" \
    "$LIB/g80usb.py" "$LIB/mdns.py" "$LIB/roleswitch.py" "$LIB/ucs.py" \
    "$LIB/dcard.py" "$LIB/xraise.py" "$OUT/lib/"
-python3 "$GUIDE/py26_lint.py" "$D"/cp_proto.py "$D"/cp_app.py "$D"/cp_engine.py "$D"/cp_view.py "$D"/cp_hud.py "$D"/cp_tp.py "$D"/cp_service.py | tail -1 \
+python3 "$GUIDE/py26_lint.py" "$D"/cp_proto.py "$D"/cp_app.py "$D"/cp_engine.py "$D"/cp_view.py "$D"/cp_hud.py "$D"/cp_tp.py "$D"/cp_service.py "$D"/cp_warm.py | tail -1 \
     | grep -q 'py26_lint PASS' || { echo "py26_lint failed on carplay" >&2; exit 1; }
 (cd "$OUT/lib" && python3 x8_receiver.py selftest) | tail -1 | grep -q 'x8_receiver SELFTEST PASS' \
     || { echo "x8 selftest failed" >&2; exit 1; }

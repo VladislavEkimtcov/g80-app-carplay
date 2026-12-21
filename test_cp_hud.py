@@ -813,11 +813,11 @@ def t_relay_extras():
     r.on_iap2(H.MSG_UPDATE, H.build_update(1, [2], 900, dist_left=18000, time_left=4800))
     check(st.texts()[-1] == u'Café Straße' and ids(sink, 0x123)[-1] == '000000C0FFFF0F64',
           'next maneuver: its street (UTF-16), far bar 64')
-    # a maneuver without a road name: the street is cleared
+    # a maneuver without a road name: its name instead of a blank
     r.on_iap2(H.MSG_MANEUVER, H.build_maneuver(3, 2))
     clk.t += 1
     r.on_iap2(H.MSG_UPDATE, H.build_update(1, [3], 300, dist_left=17000, time_left=4700))
-    check(H.hexs(st.payloads[-1]) == '049B03F00000', 'no road name: AppNavi\'s clear')
+    check(st.texts()[-1] == u'Turn right', 'no road name: the maneuver name %r' % st.texts()[-1])
     r.on_iap2(H.MSG_MANEUVER, H.build_maneuver(4, 2, 'Oak'))
     clk.t += 1
     r.on_iap2(H.MSG_UPDATE, H.build_update(1, [4], 300, dist_left=16000, time_left=4600))
@@ -853,8 +853,8 @@ def t_relay_extras():
     r2, sink2, clk2, logs2 = relay(extras=True, street=st2)
     r2.on_iap2(H.MSG_MANEUVER, H.build_maneuver(1, 2))
     r2.on_iap2(H.MSG_UPDATE, H.build_update(1, [1], 300))
-    check(ids(sink2, 0x506) == [] and len(ids(sink2, 0x123)) == 1 and st2.payloads == [],
-          'no trip, no road: 0x506 untouched, no street call')
+    check(ids(sink2, 0x506) == [] and len(ids(sink2, 0x123)) == 1 and st2.texts() == [u'Turn right'],
+          'no trip, no road: 0x506 untouched, the maneuver name as the street %r' % st2.texts())
     clk2.t += 1
     r2.stop()
     check(ids(sink2, 0x115)[-1] == '08000000000A00F0' and ids(sink2, 0x123)[-1] == '000000C0FFFF0F64' and ids(sink2, 0x506) == [],
@@ -983,6 +983,27 @@ def t_road_fallback():
     check(st.texts() == [u'485 North'], 'relay sends the fallback street %r' % st.texts())
 
 
+def t_maneuver_phrase():
+    """No street at all: the HUD line says the maneuver (owner 2026-12-20, as Google Maps does)."""
+    import cp_tp as T
+    f = H.maneuver_phrase
+    check(f(1) == u'Turn left' and f(2) == u'Turn right' and f(4) == u'Make a U-turn', 'basic turns')
+    check(f(H.MANEUVER_TYPES.index('roundabout-exit-2')) == u'Take the 2nd exit' and
+          f(H.MANEUVER_TYPES.index('roundabout-exit-11')) == u'Take the 11th exit', 'roundabout exits')
+    check(f(None) == u'Continue' and f(999) == u'Continue', 'unknown type: Continue')
+    long_ = [(t, f(t)) for t in range(len(H.MANEUVER_TYPES)) if len(f(t)) > T.TEXT_MAX]
+    check(long_ == [], 'every phrase fits the HUD line %r' % long_)
+    st = FakeStreet()
+    r, sink, clk, logs = relay(extras=True, street=st)
+    r.on_iap2(H.MSG_MANEUVER, H.build_maneuver(1, H.MANEUVER_TYPES.index('slight-left'), '   ', desc=u'Bear left'))
+    r.on_iap2(H.MSG_UPDATE, H.build_update(1, [1], 300))
+    check(st.texts() == [u'Slight left'], 'blank road, no onto: the maneuver name %r' % st.texts())
+    r.on_iap2(H.MSG_MANEUVER, H.build_maneuver(2, 2, '', desc=u'Turn right onto Elm St'))
+    clk.t += 1
+    r.on_iap2(H.MSG_UPDATE, H.build_update(1, [2], 300))
+    check(st.texts()[-1] == u'Elm St', 'a street in the description still wins %r' % st.texts())
+
+
 def t_cp_tp():
     """cp_tp.py: the payloads, the gate, the serve loop and the relay-side launcher."""
     import io
@@ -1075,7 +1096,7 @@ def t_cp_tp():
 
 def main():
     for t in (t_parse, t_kinds, t_distance, t_model, t_encoder, t_profile, t_relay, t_relay_other_sender, t_relay_yield, t_relay_arrival, t_relay_user_clear,
-              t_relay_sink_failures, t_demo, t_extras_encoder, t_relay_extras, t_relay_speed_bar, t_road_fallback, t_cp_tp,
+              t_relay_sink_failures, t_demo, t_extras_encoder, t_relay_extras, t_relay_speed_bar, t_road_fallback, t_maneuver_phrase, t_cp_tp,
               t_x6_hook, t_hud_sim_x15):
         try:
             t()

@@ -35,7 +35,8 @@ apps/carplay/cp_view.py     hosted viewer: picture + touch inside the app window
 apps/carplay/cp_proto.py    pure parts (lines, key policy, texts, config, EngineCore), host-tested
 apps/carplay/cp_hud.py      CarPlay turn arrows -> HUD/cluster frames on can0 (docs/43), host-tested: 0x115 arrow,
                             0x123 approach bar, 0x506 trip on the cluster (Excursion 23, docs/51)
-apps/carplay/cp_service.py  the service (§10): started by the launcher at boot, opens CarPlay on an iPhone plug-in
+apps/carplay/cp_service.py  the service (§10): started by the launcher at boot, opens CarPlay on plug-in & warms chip
+apps/carplay/cp_warm.py     out-of-sight MSVDX prewarmer (§10): hidden window at y=720 until CarPlay starts
 apps/carplay/carplay_service.sh -> bin/carplay-service
 apps/carplay/cp_tp.py       the next street on the HUD: CAN-TP F0 via the micom manager's D-Bus call, run as meego
 apps/carplay/hud_profile.txt HUD frame profile (kinds, approach, units) -> data/hud_profile.txt
@@ -149,7 +150,7 @@ Nothing is written to the unit's flash.
 |---|---|---|
 | HOME, MAP, climate / app keys, volume, mode, steering wheel | evdev listen / pass-through tricks | UISM's own: Apps goes to the background, the app gets `bg`, the picture stops, the phone stays connected |
 | BACK (press) | minimize | `back-handled` and **`park`** at once: CarPlay hides behind the grid, phone stays connected; the tile (state line "Live - tap to show") brings it back. A held BACK does nothing more (the `long` status never came from UISM on the car; removed 2026-12-12) |
-| MENU | swallowed | the launcher's app menu (spec 30 §5.2; CarPlay never sees the key): **Back to CarPlay** / **Minimize** (= park) / **Clear navi arrow** (launcher 1.5.0: `menu hud-clear` → engine `hud-clear` → receiver key line `H clear`: the HUD relay clears the arrow and writes `Documents/carplay/hud_dump_<time>.txt`, docs/43 §4.1k; then back to CarPlay) / **Stop CarPlay** (the launcher's `quit`: the session is torn down, the iPhone goes back to being an iPod, the app exits) |
+| MENU | swallowed | the launcher's app menu (spec 30 §5.2, launcher 1.7.0 `menu_items`; CarPlay never sees the key): **Back to CarPlay** / **Minimize** (= park) / **Clear navi arrow** (`menu hud-clear` → engine `hud-clear` → receiver key line `H clear`, docs/43 §4.1k; then back to CarPlay) / **Bad cable guard: On/Off** (`menu ride-out`, toggles `RIDE_OUT`, stays in menu) / **Auto-start on plug: On/Off** (`menu on-plug`, toggles `CARPLAY_ON_PLUG`, stays in menu) / **Prewarm at boot: On/Off** (`menu warm-boot`, toggles `WARM_AT_BOOT`, stays in menu) / **Stop CarPlay** (the launcher's `quit`: session torn down, app exits). Toggles write `Documents/carplay/config.txt` atomically and push live `menu-label` updates plus `set <KEY> <0|1>` to the engine; `"menu_item"` stays in `app.json` for older launchers |
 | jog spin | grabbed while the picture shows | to the phone (`J n`; a swipe with `JOG=swipe`, else counted; no CarPlay knob yet) |
 | SEEK +/- | media keys | `K next/prev` (UISM did not deliver them to app 25 in M0; kept for when it does) |
 | push, tilts | swallowed | swallowed (only app 25 gets them while in front) |
@@ -265,17 +266,33 @@ It reads the same options as the app (`data/config.txt`, the `Documents/carplay/
   plug-in asks again); `busy too-soon` / `busy starting` are asked again twice, 3 s apart. CarPlay parked =
   unparked. **Trade-off:** with this on, a plugged-in iPhone always becomes CarPlay, so it is never the car's
   iPod / USB music source (the role switch takes the port); set 0 to use the iPhone as an iPod.
-* **`WARM_AT_BOOT=1`: not supported yet.** The service logs once per boot "WARM_AT_BOOT: not supported yet:
-  …" and does nothing else (with `CARPLAY_ON_PLUG=0` it then exits 0). Why: the hard rule is that nothing may
-  appear on the screen at boot, and the only known way to run the MSVDX decoder, `MixVideoDecoderH264 !
-  MixVideoSink WID=…`, draws on the video plane over every screen, even for an unmapped window (docs/30 §3.1,
-  docs/38 §4b); a decode-only pipeline (`… ! MixVideoDecoderH264 ! fakesink`) was never run on the car (MIX may
-  need its sink's surfaces), the emulator has no MSVDX (SHIMS R1) so it cannot be proven there, the video plane
-  is shared with the reverse camera at boot, and the decoder is started as root by the engine (the service
-  runs as meego and has no root route of its own). What would make it possible: one car measurement of the
-  decode-only pipeline with a screen capture (nothing drawn, decoded picture count, time) and of whether a
-  later first session is faster (docs/38 §2.6); then the service would run it bounded (`PREWARM_SECS`
-  ceiling), killed afterwards, never while the app is open.
+* **`WARM_AT_BOOT=1`:** the service runs `cp_warm.py` (as `meego`; `/dev/dri/card0` is `root:video 0660` and
+  `meego` is in `video`, `AppMediaPlayer` uses MIX without root). It copies `data/prewarm.h264` and
+  `/app/bin/gst-registry` into `/tmp/g80carplay_warm/` (no open fd on the card), creates its popup window
+  already reparented to the root window at `(0, 720)` (the unused rear-display half of the 1280×1440 X
+  screen, car-proven by `PARK=1` in Excursion 19, docs/47 §§5-6), feeds `prewarm.h264` to
+  `MixVideoDecoderH264 ! MixVideoSink`, replaces the counting decoder with a silent idle one once warm, and
+  keeps it parked there (`O_RDWR` FIFO open, CPU ≈ 0%) with status in `/tmp/g80carplay_warm/status`.
+  * **Reverse-camera guard:** checks `AppCamera` before starting and every 0.5 s; if viewable (or X fails),
+    it yields immediately (`state=camera-yield`). Camera up when the warmer starts (backing out at boot;
+    nothing was started) is looked at again every 5 s for up to 5 min; a yield after the decoder started is
+    retried at most 3 times per boot.
+  * **No stray processes:** the status file is meego-writable and may be stale, so the engine (root) signals
+    its `pid` only if `/proc/<pid>/cmdline` is `cp_warm`, and its `decoder_pid` only if it is `gst-launch`.
+    A warmer that dies or is killed without its own shutdown has its decoder killed by the service
+    (`kill_orphan_decoder`): a MIX sink whose window is gone must not keep the video plane.
+  * **Handoff:** when a CarPlay session starts, `cp_engine.py` calls `cp_warm.release_boot_warm()` to stop
+    the parked warmer (≤ 1.5 s); if `state=warm`, the engine skips its in-session pre-warm clip and goes
+    straight to receiver + role switch (if still `warming`, it falls back to the normal pre-warm).
+    **Unproven assumption:** skipping the in-session pre-warm relies on H1 (the link drop when MSVDX starts
+    with the gadget link up) being about the first decoder start after boot only (docs/38 §2.6, §4: never
+    measured). The first car sessions with `WARM_AT_BOOT=1` answer it: `chip already warmed at boot` in
+    `carplay.log`, then `carrier_drops` in the timing line must be 0. If not, turn `WARM_AT_BOOT` off.
+  * **Live config reload:** while running, the service reloads `Documents/carplay/config.txt` when its mtime
+    changes, so MENU toggles for `CARPLAY_ON_PLUG` and `WARM_AT_BOOT` take effect without rebooting (if both
+    were 0 at boot, the service exited 0 and picks up the new setting at the next boot).
+  * **Car check needed:** confirm nothing appears on the front display at boot, `service.log` shows
+    `boot warm ready`, and `carplay.log` shows `chip already warmed at boot` with no link drop on switch.
 
 Log: `Documents/carplay/service.log` (64 KB, then `service.log.1`; ≤ 128 KB). Lines are kept in memory (≤ 200)
 and written in batches at most every 5 s, each inside an `rw` … `ro` window from the launcher (the card stays

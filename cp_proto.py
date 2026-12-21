@@ -104,13 +104,15 @@ def parse_engine_line(line):
 
 
 def parse_app_line(line):
-    """app -> engine: ('fg',) ('bg',) ('quit',) ('start',) ('hud-clear',) ('jog', n) ('media', which, 0|1);
-    None if invalid."""
+    """app -> engine: ('fg',) ('bg',) ('quit',) ('start',) ('hud-clear',) ('jog', n) ('media', which, 0|1)
+    ('set', key, 0|1); None if invalid."""
     p = line.strip().split()
     if not p:
         return None
     if p[0] in ('fg', 'bg', 'quit', 'start', 'hud-clear') and len(p) == 1:
         return (p[0],)
+    if p[0] == 'set' and len(p) == 3 and p[1] in TOGGLE_KEYS and p[2] in ('0', '1'):
+        return ('set', p[1], int(p[2]))
     if p[0] == 'jog' and len(p) == 2:
         try:
             return ('jog', max(-20, min(20, int(p[1]))))
@@ -232,11 +234,51 @@ CONFIG = {
     'RIDE_OUT': (1, 'int', 0, 1),
     'RIDE_OUT_SECS': (20, 'int', 5, 60),
     # read by the CarPlay service (spec 30 services, spec 80): start CarPlay as soon as an iPhone is plugged
-    # in, with no tap (the iPhone is then never the car's iPod source); WARM_AT_BOOT: not supported yet (logged)
+    # in, with no tap (the iPhone is then never the car's iPod source); WARM_AT_BOOT: prewarm the decoder chip
+    # out of sight in the rear-display half (y = 720) at boot so CarPlay starts faster
     'CARPLAY_ON_PLUG': (0, 'int', 0, 1),
     'WARM_AT_BOOT': (0, 'int', 0, 1),
 }
 _KEY_RE = re.compile(r'^[A-Z][A-Z0-9_]*$')
+
+# MENU button toggle items (app.json "menu_items", launcher 1.7.0): (menu_id, config_key, label_prefix)
+MENU_TOGGLES = (
+    ('ride-out', 'RIDE_OUT', 'Bad cable guard'),
+    ('on-plug', 'CARPLAY_ON_PLUG', 'Auto-start on plug'),
+    ('warm-boot', 'WARM_AT_BOOT', 'Prewarm at boot'),
+)
+TOGGLE_KEYS = tuple([t[1] for t in MENU_TOGGLES])
+TOGGLE_BY_ID = dict([(t[0], t) for t in MENU_TOGGLES])
+
+
+def menu_toggle_label(menu_id, val):
+    """'Bad cable guard: On' / 'Bad cable guard: Off' for a toggle item id, or None."""
+    t = TOGGLE_BY_ID.get(menu_id)
+    if t is None:
+        return None
+    return '%s: %s' % (t[2], 'On' if val else 'Off')
+
+
+def update_config_text(text, updates):
+    """Replace KEY=value lines in a config.txt string (keeping comments, order, and unknown lines) and
+    append any key from updates that was not already present."""
+    lines = (text or '').splitlines()
+    seen = set()
+    out = []
+    for line in lines:
+        head = line.split('#', 1)[0]
+        if '=' in head:
+            k = head.split('=', 1)[0].strip()
+            if k in updates and _KEY_RE.match(k):
+                comment = (' #' + line.split('#', 1)[1]) if '#' in line else ''
+                out.append('%s=%s%s' % (k, updates[k], comment))
+                seen.add(k)
+                continue
+        out.append(line)
+    for k in sorted(updates.keys()):
+        if k not in seen and _KEY_RE.match(k):
+            out.append('%s=%s' % (k, updates[k]))
+    return '\n'.join(out) + '\n'
 
 
 def parse_config(text, cfg=None, notes=None):

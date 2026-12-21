@@ -268,7 +268,15 @@ class Session(object):
         s = self.step_name
         if s == 'start':
             self.e.prepare_tmp()
-            self.prewarm = self.e.cfg['PREWARM'] == 1 and self.e.fg and not self.e.sim
+            boot_warm = self.e.consume_boot_warm()
+            if boot_warm == 'warm':
+                self.log('pre-warm: chip already warmed at boot (out of sight), released; skipping pre-warm clip')
+                self.times.mark('prewarm', now)
+                self.prewarm = False
+            else:
+                if boot_warm == 'released':
+                    self.log('pre-warm: boot pre-warm was still starting; released, running normal pre-warm')
+                self.prewarm = self.e.cfg['PREWARM'] == 1 and self.e.fg and not self.e.sim
             self.e.start_viewer(prewarm=self.prewarm)
             if self.prewarm and self.e.cfg['OVERLAP'] == 1:
                 # its Python start and the chip certificate read are paid during the pre-warm; it only
@@ -1195,6 +1203,18 @@ class Engine(object):
             return [sys.executable, os.path.join(self.fake, name)]
         return [sys.executable or 'python', find_file(name)]
 
+    def consume_boot_warm(self):
+        """Release any boot prewarmer (cp_warm.py) before a session starts. Returns 'warm' / 'released' / 'none'."""
+        warm_dir = os.environ.get('CP_WARM_DIR') or (None if self.fake else '/tmp/g80carplay_warm')
+        if not warm_dir:
+            return 'none'
+        try:
+            import cp_warm
+            return cp_warm.release_boot_warm(warm_dir)
+        except Exception as e:
+            self.log('boot warm release: %r' % (e,))
+            return 'none'
+
     def start_viewer(self, prewarm):
         if self.no_view:
             return
@@ -1329,6 +1349,12 @@ class Engine(object):
             self.log('hud clear asked (session %s)' % (self.sess.step_name if self.sess else 'none'))
             if running:
                 self.udp_key('H clear')
+        elif c == 'set':
+            key, val = cmd[1], cmd[2]
+            self.cfg[key] = val
+            if key == 'RIDE_OUT':
+                self.env['X15_RIDE_OUT'] = str(val)
+            self.log('setting: %s=%d' % (key, val))
         elif c in ('jog', 'media'):
             line = P.receiver_key_line(cmd)
             if line and self.sess is not None and self.sess.step_name == 'run':
