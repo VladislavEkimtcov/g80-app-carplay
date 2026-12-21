@@ -66,19 +66,44 @@ def phone_height(cfg_h, win_h):
     return max(480, min(720, h))
 
 
-def key_action(name, status, n):
+_KNOB_TILTS = {
+    'up': (0, -1), 'down': (0, 1),
+    'left': (-1, 0), 'ul': (-1, 0), 'dl': (-1, 0),
+    'right': (1, 0), 'ur': (1, 0), 'dr': (1, 0),
+}
+
+
+def key_action(name, status, n, jog='knob'):
     """What a launcher key does while CarPlay is open (in front). Returns one of
-      ('park',)              BACK pressed: hide CarPlay behind the Apps grid, the phone stays connected
-      ('engine', line)       a line for the engine (jog / media to the phone)
+      ('park',)              BACK pressed (when JOG != 'knob'): hide CarPlay behind the Apps grid
+      ('engine', line)       a line for the engine (jog / knob / media to the phone)
       None                   swallowed (the car never sees it: the launcher forwards only to the app)
-    MENU never gets here from launcher 1.4.0 on (CarPlay is fullscreen: MENU opens the launcher's menu with
-    Back to CarPlay / Minimize / Stop CarPlay, spec 30 section 5.2).
-    HOME, MAP, the climate / app keys, volume and the steering-wheel keys never get here: UISM keeps
-    them, sends Apps to the background and the app gets 'bg' (the owner's key rules, task 2026-11-28)."""
-    if name == 'back':
-        return ('park',) if status == 'press' else None   # held BACK does nothing: Stop CarPlay is on MENU
-    if name == 'jog' and status == 'press' and n:
-        return ('engine', 'jog %d' % max(-20, min(20, n)))
+    With JOG=knob (default), CarPlay takes over the jog dial and BACK (matching Durak's spin + push +
+    tilts): BACK goes to the phone as AC Back, while MENU (launcher app menu) and HOME (UISM -> bg)
+    manage CarPlay state. With JOG=none or swipe, BACK still parks as the safe fallback."""
+    if jog == 'knob':
+        if name == 'back':
+            if status == 'press':
+                return ('engine', 'knob-btn back 1')
+            if status in ('release', 'cancel'):
+                return ('engine', 'knob-btn back 0')
+            return None
+        if name in ('jog', 'tune') and status == 'press' and n:
+            return ('engine', 'jog %d' % max(-20, min(20, n)))
+        if name in ('push', 'tunepush'):
+            if status == 'press':
+                return ('engine', 'knob-btn select 1')
+            if status in ('release', 'cancel'):
+                return ('engine', 'knob-btn select 0')
+            return None
+        if name in _KNOB_TILTS and status == 'press':
+            tx, ty = _KNOB_TILTS[name]
+            return ('engine', 'knob-tilt %d %d' % (tx, ty))
+    else:
+        if name == 'back':
+            return ('park',) if status == 'press' else None   # held BACK does nothing: Stop CarPlay is on MENU
+        if name == 'jog' and status == 'press' and n:
+            return ('engine', 'jog %d' % max(-20, min(20, n)))
     if name in ('seek+', 'seek-') and status in ('press', 'release'):
         return ('engine', 'media %s %d' % ('next' if name == 'seek+' else 'prev', 1 if status == 'press' else 0))
     return None
@@ -105,7 +130,7 @@ def parse_engine_line(line):
 
 def parse_app_line(line):
     """app -> engine: ('fg',) ('bg',) ('quit',) ('start',) ('hud-clear',) ('jog', n) ('media', which, 0|1)
-    ('set', key, 0|1); None if invalid."""
+    ('knob-btn', 'reset') ('knob-btn', which, 0|1) ('knob-tilt', x, y) ('set', key, 0|1); None if invalid."""
     p = line.strip().split()
     if not p:
         return None
@@ -120,6 +145,17 @@ def parse_app_line(line):
             return None
     if p[0] == 'media' and len(p) == 3 and p[1] in ('next', 'prev', 'playpause') and p[2] in ('0', '1'):
         return ('media', p[1], int(p[2]))
+    if p[0] == 'knob-btn':
+        if len(p) == 2 and p[1] == 'reset':
+            return ('knob-btn', 'reset')
+        if len(p) == 3 and p[1] in ('select', 'back', 'home') and p[2] in ('0', '1'):
+            return ('knob-btn', p[1], int(p[2]))
+        return None
+    if p[0] == 'knob-tilt' and len(p) == 3 and p[1] in ('-1', '0', '1') and p[2] in ('-1', '0', '1'):
+        tx, ty = int(p[1]), int(p[2])
+        if tx or ty:
+            return ('knob-tilt', tx, ty)
+        return None
     return None
 
 
@@ -129,6 +165,12 @@ def receiver_key_line(cmd):
         return 'J %d' % cmd[1]
     if cmd[0] == 'media':
         return 'K %s %d' % (cmd[1], cmd[2])
+    if cmd[0] == 'knob-btn':
+        if cmd[1] == 'reset':
+            return 'N reset'
+        return 'N %s %d' % (cmd[1], cmd[2])
+    if cmd[0] == 'knob-tilt':
+        return 'T %d %d' % (cmd[1], cmd[2])
     return None
 
 
@@ -201,7 +243,7 @@ CONFIG = {
     'VIDEO_MAP': ('scale', 'enum', ('scale', 'crop'), None),
     'PHONE_H': (0, 'int', 0, 720),         # picture height asked of the phone (1280 wide); 0 = the window's,
                                            # in whole 16-px blocks (fullscreen 720, under the header 624)
-    'JOG': ('none', 'enum', ('none', 'swipe'), None),
+    'JOG': ('knob', 'enum', ('none', 'swipe', 'knob'), None),
     'JOG_AXIS': ('v', 'enum', ('v', 'h'), None),
     'LINK_GRACE': (6, 'int', 2, 30),
     'PHONE_SILENT_WARN': (8, 'int', 2, 120),
@@ -236,8 +278,8 @@ CONFIG = {
     # read by the CarPlay service (spec 30 services, spec 80): start CarPlay as soon as an iPhone is plugged
     # in, with no tap (the iPhone is then never the car's iPod source); WARM_AT_BOOT: prewarm the decoder chip
     # out of sight in the rear-display half (y = 720) at boot so CarPlay starts faster
-    'CARPLAY_ON_PLUG': (0, 'int', 0, 1),
-    'WARM_AT_BOOT': (0, 'int', 0, 1),
+    'CARPLAY_ON_PLUG': (1, 'int', 0, 1),    # on by default since 1.3.0 (owner 2026-12-21)
+    'WARM_AT_BOOT': (1, 'int', 0, 1),
 }
 _KEY_RE = re.compile(r'^[A-Z][A-Z0-9_]*$')
 

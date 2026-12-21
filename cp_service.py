@@ -18,6 +18,19 @@ and acts on two of them:
   starts (or reverse camera AppCamera appears, or WARM_AT_BOOT is turned off). The clip is copied into RAM
   (/tmp/g80carplay_warm) so pulling the card never holds an open handle on it.
 
+Both are on by default since 1.3.0 (owner 2026-12-21). Three guards sit in front of them:
+
+* Battery guard (PowerGate): the unit also boots on the battery with the car off. While MICOM says the car
+  is off (no ACC, no IGN), nothing is warmed or primed and no iPhone opens CarPlay; the parked decoder is
+  released when the car goes off, and an iPhone already plugged in when the car comes on counts as a
+  plug-in.
+* Boot prime (Primer, once per boot, car on, WARM_AT_BOOT=1): cp_root.sh g80carplay-prime through the root
+  route: the engine copied into RAM and compiled once (later starts copy from there), the native helpers
+  checked, and the console port readied - /dev/mfd-iap2 and the role-switch socket checked, the MFi chip's
+  certificate read once into RAM so a plug-in never reads the chip while the car's own iPod check uses it.
+  A USB storage device on the console port cancels the port part (the port stays the car's: music, a
+  recovery stick). While the prime runs (<= 20 s) no open is asked.
+
 Both 0: nothing at all - no line to the launcher, no write - exit 0 (the launcher does not restart a
 service that exits 0). While running, the service also reloads Documents/carplay/config.txt when its mtime
 changes (so MENU toggles apply live). The log goes to Documents/carplay/service.log (64 KB + one old file):
@@ -25,6 +38,7 @@ lines are kept in memory and written in small batches, each inside an "rw" ... "
 so the card is read-only the rest of the time. Python 2.6 (the head unit) and 3 (host tests).
 
 Test hooks: CP_USB_ROOT (stands in for /sys/bus/usb/devices), CP_ENGINE_PID (the engine's pid file),
+CP_POWER_FILE (the car's power state), CP_PRIME_CMD / CP_PRIME_BASE (the boot prime),
 CP_WARM_DIR (stands in for /tmp/g80carplay_warm), CP_WARM_CMD (replaces cp_warm.py), CP_SVC_POLL (seconds
 between looks), CP_SVC_QUIET (ENGINE_QUIET_S).
 """
@@ -445,6 +459,195 @@ class WarmSupervisor(object):
             self.start(cfg, now)
 
 
+# ------------------------------------------------------------------ the car's power state (battery guard)
+POWER_POLL_ON_S = 10.0
+POWER_POLL_OFF_S = 5.0
+
+
+def parse_last_status(raw):
+    """MICOM's LgeDBus_AskSysLastStatus reply (3 bytes; docs/36 section 1.2, car 2026-11-21: 03 23 0b) ->
+    'on' (ACC: byte 2 bit 0, or IGN: byte 1 bit 1) / 'off' / None (not a reply)."""
+    try:
+        b = [int(x) & 0xff for x in raw]
+    except (TypeError, ValueError):
+        return None
+    if len(b) < 3:
+        return None
+    return 'on' if (b[2] & 0x01) or (b[1] & 0x02) else 'off'
+
+
+class PowerGate(object):
+    """Is the car on? The unit also boots on the battery with the car off (a door opened) and runs a while:
+    nothing of CarPlay's warm-up may run then (owner 2026-12-21: a car used as a storage shed must not go
+    flat). Asks MICOM over the session bus (com.lge.car.micom /SysInfo, as AppSettings and the shell do)
+    every 10 s while on, 5 s while off. 'unknown' (no bus, no answer) is treated as on and logged: the
+    warm-up is a few seconds of work and the unit's own power-off is MICOM's, which nothing here can hold.
+    Test hook: CP_POWER_FILE (its text 'on' / 'off'; anything else = no answer)."""
+
+    def __init__(self, log):
+        self.log = log
+        self.state = 'unknown'
+        self.next_t = 0.0
+        self.obj = None
+        self.why = ''
+        self.unknown_logged = False
+        self.changed = None
+
+    def query(self):
+        f = os.environ.get('CP_POWER_FILE')
+        if f:
+            try:
+                v = open(f).read().strip()
+            except (IOError, OSError):
+                v = ''
+            self.why = 'test file'
+            return v if v in ('on', 'off') else None
+        if not os.environ.get('DBUS_SESSION_BUS_ADDRESS'):
+            self.why = 'no session bus address'          # never let libdbus autolaunch a bus of its own
+            return None
+        try:
+            if self.obj is None:
+                import dbus
+                self.obj = dbus.SessionBus().get_object('com.lge.car.micom', '/SysInfo', introspect=False)
+            try:
+                raw = self.obj.LgeDBus_AskSysLastStatus(dbus_interface='com.lge.car.micom.sysinfo', timeout=3.0)
+            except TypeError:
+                raw = self.obj.LgeDBus_AskSysLastStatus(dbus_interface='com.lge.car.micom.sysinfo')
+        except Exception as e:
+            self.obj = None
+            self.why = 'MICOM did not answer: %s' % (str(e)[:80],)
+            return None
+        v = parse_last_status(raw)
+        self.why = 'MICOM' if v else 'MICOM reply %r' % (list(raw)[:8],)
+        return v
+
+    def tick(self, now):
+        """The state ('on' / 'off' / 'unknown'); (old, new) in self.changed when it changed this tick."""
+        self.changed = None
+        if now < self.next_t:
+            return self.state
+        v = self.query() or 'unknown'
+        self.next_t = now + (POWER_POLL_OFF_S if v == 'off' else POWER_POLL_ON_S)
+        if v != self.state:
+            self.changed = (self.state, v)
+            if v == 'unknown':
+                if not self.unknown_logged:
+                    self.unknown_logged = True
+                    self.log.add('power: unknown (%s): treated as on' % self.why)
+            else:
+                self.log.add('power: car %s (%s)' % (v, self.why))
+            self.state = v
+        return self.state
+
+    def on(self):
+        return self.state != 'off'
+
+
+# ------------------------------------------------------------------ the boot prime (root, once per boot)
+PRIME_BASE = '/tmp/g80carplay'
+PRIME_TIMEOUT_S = 40.0
+
+
+def storage_on_port(usb_root, port=CONSOLE_PORT):
+    """A USB mass-storage device (interface class 08) on the console port or behind a hub on it."""
+    try:
+        names = os.listdir(usb_root)
+    except OSError:
+        return False
+    for n in names:
+        dev = n.split(':')[0]
+        if not (dev == port or dev.startswith(port + '.')):
+            continue
+        attr = 'bInterfaceClass' if ':' in n else 'bDeviceClass'
+        try:
+            if open(os.path.join(usb_root, n, attr)).read().strip() == '08':
+                return True
+        except (IOError, OSError):
+            continue
+    return False
+
+
+class Primer(object):
+    """Runs cp_root.sh g80carplay-prime once per boot (the RAM stage, the native helpers, the console port
+    and the chip certificate; cp_prime.py) through the factory sudoers route, as cp_app.py starts the
+    engine. Never during a card update, never while the engine runs. Test hooks: CP_PRIME_CMD (instead of
+    the sudo route), CP_PRIME_BASE."""
+
+    def __init__(self, app_dir, log, usb_root, cmd=None, base=None):
+        self.app_dir, self.log, self.usb_root = app_dir, log, usb_root
+        self.cmd = cmd if cmd is not None else os.environ.get('CP_PRIME_CMD', '')
+        self.base = base or os.environ.get('CP_PRIME_BASE') or PRIME_BASE
+        self.proc = None
+        self.t0 = 0.0
+        self.tried = False
+
+    def status_path(self):
+        return os.path.join(self.base, 'stage', 'prime.txt')
+
+    def done_this_boot(self):
+        return os.path.exists(self.status_path())        # /tmp is RAM: gone at the next boot
+
+    def running(self):
+        return self.proc is not None
+
+    def start(self, now):
+        self.tried = True
+        if self.done_this_boot():
+            self.log.add('boot prime: already done this boot')
+            return
+        storage = storage_on_port(self.usb_root)
+        args = ['g80carplay-prime', self.app_dir] + (['--no-port'] if storage else [])
+        if storage:
+            self.log.add('boot prime: a USB storage device is on the console port: the port is left to the car '
+                         '(no port prime); the RAM stage is still made')
+        if self.cmd:
+            cmd = self.cmd.split() + args
+        else:
+            import cp_app
+            if cp_app.update_running():
+                self.log.add('boot prime: a card update is running: skipped')
+                return
+            root_sh = os.path.join(self.app_dir, 'bin', 'cp_root.sh')
+            if os.getuid() == 0:
+                cmd = ['/bin/bash', root_sh] + args
+            else:
+                if cp_app.run_short(['sudo', '-n', '/bin/cp', root_sh, '/tmp/AppUpgrade']) != 0:
+                    self.log.add('boot prime: the root route is not available: skipped')
+                    return
+                cmd = ['sudo', '-n', '/tmp/AppUpgrade'] + args
+        try:
+            devnull = open(os.devnull, 'w')
+            try:
+                self.proc = subprocess.Popen(cmd, stdin=open(os.devnull), stdout=devnull, stderr=devnull,
+                                             cwd='/', close_fds=True)
+            finally:
+                devnull.close()
+        except (IOError, OSError) as e:
+            self.log.add('boot prime: start failed: %r' % (e,))
+            return
+        self.t0 = now
+        self.log.add('boot prime started (pid %d)' % self.proc.pid)
+
+    def tick(self, now):
+        if self.proc is None:
+            return
+        rc = self.proc.poll()
+        if rc is None:
+            if now - self.t0 < PRIME_TIMEOUT_S:
+                return
+            try:
+                self.proc.kill()
+                self.proc.wait()
+            except OSError:
+                pass
+            rc = 'killed after %d s' % PRIME_TIMEOUT_S
+        self.proc = None
+        st = read_kv(self.status_path())
+        self.log.add('boot prime ended (%s, %.1f s): %s' % (rc, now - self.t0, ' '.join(
+            ['%s=%s' % (k, st[k]) for k in ('state', 'port', 'chip_cert', 'native_lib', 'native_stream', 'otg_mode')
+             if k in st]) or 'no status'))
+
+
 class Service(object):
     def __init__(self, chan, app_dir, data_dir, run=1, usb_root=None, engine_pid=None, poll_s=POLL_S,
                  quiet_s=ENGINE_QUIET_S, warm_dir=None, warm_cmd=None):
@@ -463,6 +666,8 @@ class Service(object):
                                      self.log, warm_cmd=warm_cmd or os.environ.get('CP_WARM_CMD') or None)
         self.quitting = False
         self.retry = None                  # (time, tries left) for a transient busy
+        self.power = PowerGate(self.log)
+        self.primer = Primer(app_dir, self.log, self.usb_root)
 
     def maybe_reload_config(self):
         mt = config_mtime(self.data_dir)
@@ -528,8 +733,16 @@ class Service(object):
                 self.flush(force=True)
                 return 0
             eng = engine_alive(self.engine_pid)
-            self.warmer.tick(now, warm, eng, self.cfg)
-            if on_plug:
+            powered = self.power.tick(now) != 'off'
+            if self.power.changed is not None and self.power.changed[1] == 'off':
+                self.log.add('car off: boot warm released, no auto-start until it is on again')
+                self.watch.was, self.watch.restarted = None, False     # an iPhone there at "on" = a plug-in
+                self.retry = None
+            self.primer.tick(now)
+            if warm and powered and not eng and not self.primer.tried and not self.primer.running():
+                self.primer.start(now)
+            self.warmer.tick(now, warm and powered, eng, self.cfg)
+            if on_plug and powered and not self.primer.running():
                 present = phone_on_port(self.usb_root)
                 ev = self.watch.step(present, eng, now)
                 if ev is not None and ev[0] == 'open':

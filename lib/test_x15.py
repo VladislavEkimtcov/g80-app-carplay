@@ -677,6 +677,24 @@ def test_live(rep, lib):
         if rig:
             rig.close()
 
+    # B1b: JOG=knob sends knob HID reports on uuid 3 (wheel, back, nudge)
+    rig = None
+    try:
+        rig = LiveRig(rep, lib, base_env(JOG='knob'))
+        check(wait(lambda: rig.status().get('state') == 'video', 10), 'knob: status video')
+        rig.key('J 2')
+        rig.key('N back 1')
+        rig.key('N back 0')
+        rig.key('T 1 0')
+        check(wait(lambda: len(rig.hid('3')) >= 6, 3), 'knob: reports sent on uuid 3', repr(rig.hid('3')))
+        check(rig.hid('3')[:6] == [bytearray([0, 0, 0, 2]), bytearray([0, 0, 0, 0]),
+                                   bytearray([4, 0, 0, 0]), bytearray([0, 0, 0, 0]),
+                                   bytearray([0, 127, 0, 0]), bytearray([0, 0, 0, 0])],
+              'knob: wheel + back + nudge sequence', repr(rig.hid('3')))
+    finally:
+        if rig:
+            rig.close()
+
     # B2: RIDE_OUT=1 (owner, 2026-12-16): the lost link leaves link_lost, no exit request, status link-down
     rig = None
     try:
@@ -699,6 +717,18 @@ def test_live(rep, lib):
         check(wait(lambda: rig.rx.fb_n >= 1, 5), 'feedback before death')
         check(wait(lambda: rig.status().get('phone') == 'silent', 9), 'phone silent warning')
         check(wait(lambda: common.exit_reason(rig.t) == 'phone-silent', 9), 'phone-silent exit', repr(common.exit_reason(rig.t)))
+    finally:
+        rig.close()
+
+    # C2: RIDE_OUT=1 (2026-12-21): a silent phone is ridden out too: link_lost (phone-silent), no exit request
+    rig = LiveRig(rep, lib, base_env(PHONE_SILENT_WARN='2', PHONE_SILENT_EXIT='4', RIDE_OUT='1'), die_after=4.0, loops=0,
+                  fps=60.0)
+    try:
+        check(wait(lambda: os.path.exists(os.path.join(rig.t, 'link_lost')), 14), 'ride silent: link_lost')
+        check('phone-silent' in open(os.path.join(rig.t, 'link_lost')).read(), 'ride silent: the reason in the marker')
+        check(wait(lambda: rig.rx.x15_stopped, 3) and common.exit_reason(rig.t) is None,
+              'ride silent: receiver ended, no exit request (the viewer stays)', repr(common.exit_reason(rig.t)))
+        check(rig.status().get('state') == 'link-down', 'ride silent: status link-down', repr(rig.status().get('state')))
     finally:
         rig.close()
 

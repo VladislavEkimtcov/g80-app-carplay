@@ -63,14 +63,33 @@ def test_proto():
     check(L('menu hud-clear') == ('menu', 'hud-clear') and L('menu') is None, 'menu item line (launcher 1.5.0)')
 
     K = P.key_action
-    check(K('back', 'press', 0) == ('park',) and K('back', 'long', 0) is None and K('back', 'release', 0) is None,
-          'BACK press hides; held BACK nothing more (Stop CarPlay is on the launcher menu)')
-    check(K('jog', 'press', 2) == ('engine', 'jog 2') and K('jog', 'press', 99) == ('engine', 'jog 20'),
-          'jog goes to the phone (clamped)')
+    check(K('back', 'press', 0) == ('engine', 'knob-btn back 1')
+          and K('back', 'release', 0) == ('engine', 'knob-btn back 0')
+          and K('back', 'cancel', 0) == ('engine', 'knob-btn back 0')
+          and K('back', 'long', 0) is None,
+          'JOG=knob: BACK goes to the phone as AC Back (never parks)')
+    check(K('jog', 'press', 2) == ('engine', 'jog 2') and K('jog', 'press', 99) == ('engine', 'jog 20')
+          and K('tune', 'press', -3) == ('engine', 'jog -3'),
+          'JOG=knob: jog/tune spin goes to the phone (clamped)')
+    check(K('push', 'press', 0) == ('engine', 'knob-btn select 1')
+          and K('push', 'release', 0) == ('engine', 'knob-btn select 0')
+          and K('tunepush', 'press', 0) == ('engine', 'knob-btn select 1'),
+          'JOG=knob: push/tunepush = select')
+    check(K('up', 'press', 0) == ('engine', 'knob-tilt 0 -1')
+          and K('down', 'press', 0) == ('engine', 'knob-tilt 0 1')
+          and K('left', 'press', 0) == ('engine', 'knob-tilt -1 0')
+          and K('right', 'press', 0) == ('engine', 'knob-tilt 1 0')
+          and K('ul', 'press', 0) == ('engine', 'knob-tilt -1 0')
+          and K('dr', 'press', 0) == ('engine', 'knob-tilt 1 0')
+          and K('up', 'release', 0) is None,
+          'JOG=knob: tilts (including diagonals like Durak) send 4-way nudges on press')
     check(K('seek+', 'press', 0) == ('engine', 'media next 1') and K('seek-', 'release', 0) == ('engine', 'media prev 0'),
           'seek = media next / prev')
-    check(K('menu', 'press', 0) is None and K('push', 'press', 0) is None and K('up', 'press', 0) is None,
-          'menu / push / tilts swallowed')
+    check(K('menu', 'press', 0) is None and K('home', 'press', 0) is None, 'menu / home handled by launcher / UISM')
+    check(K('back', 'press', 0, 'none') == ('park',) and K('back', 'long', 0, 'none') is None
+          and K('back', 'release', 0, 'none') is None and K('push', 'press', 0, 'none') is None
+          and K('up', 'press', 0, 'none') is None and K('back', 'press', 0, 'swipe') == ('park',),
+          'JOG=none / swipe fallback: BACK still parks, push/tilts swallowed')
 
     E = P.parse_engine_line
     check(E('state live') == ('state', 'live', '') and E('state ended The USB link was lost.') ==
@@ -79,8 +98,16 @@ def test_proto():
     A = P.parse_app_line
     check(A('jog -2') == ('jog', -2) and A('media next 1') == ('media', 'next', 1) and A('media up 1') is None,
           'app -> engine lines')
+    check(A('knob-btn select 1') == ('knob-btn', 'select', 1) and A('knob-btn back 0') == ('knob-btn', 'back', 0)
+          and A('knob-btn reset') == ('knob-btn', 'reset') and A('knob-btn foo 1') is None,
+          'app -> engine: knob-btn')
+    check(A('knob-tilt -1 0') == ('knob-tilt', -1, 0) and A('knob-tilt 0 0') is None and A('knob-tilt 2 0') is None,
+          'app -> engine: knob-tilt')
     check(A('hud-clear') == ('hud-clear',) and A('hud-clear x') is None, 'app -> engine: hud-clear')
-    check(P.receiver_key_line(('jog', 3)) == 'J 3' and P.receiver_key_line(('media', 'prev', 0)) == 'K prev 0',
+    check(P.receiver_key_line(('jog', 3)) == 'J 3' and P.receiver_key_line(('media', 'prev', 0)) == 'K prev 0'
+          and P.receiver_key_line(('knob-btn', 'back', 1)) == 'N back 1'
+          and P.receiver_key_line(('knob-btn', 'reset')) == 'N reset'
+          and P.receiver_key_line(('knob-tilt', 0, -1)) == 'T 0 -1',
           'receiver key lines are the card\'s (x15_live key_loop)')
     check(len(P.title_line('x' * 90)) == len('title ') + 60 and P.title_line('') == 'title', 'title <= 60 chars')
     for w in P.ENGINE_STATES + ('starting',):
@@ -597,6 +624,11 @@ class Rig(object):
                 return True
         return False
 
+    def t_dir(self):
+        import glob
+        runs = glob.glob(os.path.join(self.base, 'run.*', 't'))
+        return runs[0] if runs else self.base
+
     def carplay_log(self):
         try:
             return open(os.path.join(self.data, 'carplay.log')).read()
@@ -633,6 +665,14 @@ def test_engine():
         check(r.wait_event('viewer resume'), 'fg -> resume')
         r.send('jog -2')
         check(r.wait_event('receiver key J -2'), 'jog reaches the receiver as the card\'s J line')
+        r.send('knob-btn select 1')
+        check(r.wait_event('receiver key N select 1'), 'knob-btn select reaches the receiver as N select 1')
+        r.send('knob-tilt -1 0')
+        check(r.wait_event('receiver key T -1 0'), 'knob-tilt reaches the receiver as T -1 0')
+        r.send('bg')
+        check(r.wait_event('receiver key N reset'), 'bg sends N reset so no held knob button sticks')
+        r.send('fg')
+        check(r.wait_event('viewer resume'), 'fg after reset -> resume')
         r.send('media next 1')
         check(r.wait_event('receiver key K next 1'), 'seek reaches the receiver as K next')
         r.send('hud-clear')
@@ -778,7 +818,7 @@ def test_engine_speedup():
 def test_engine_port():
     """docs/47 end to end with the fakes: quiet-gate results logged, auto reconnect, left device mode,
     the Excursion 19 test run (restart, power cycle, report once)."""
-    r = Rig()
+    r = Rig(extra_config='RIDE_OUT=0\n')         # the old way: a drop ends the session (docs/47)
     try:
         r.plug()
         r.start_engine()
@@ -799,7 +839,7 @@ def test_engine_port():
     finally:
         r.done()
 
-    r = Rig()
+    r = Rig(extra_config='RIDE_OUT=0\n')         # the old way: a drop ends the session (docs/47)
     try:
         r.env['CP_TEST_LEAVE'] = '1'
         r.plug()
@@ -844,7 +884,7 @@ def test_engine_port():
 
 
 def x25_rig(env=None, old_state=True):
-    r = Rig(base_config='PLUG_SETTLE=1\nPREWARM=1\nPREWARM_SETTLE=0\n', extra_config='X25=1\n')
+    r = Rig(base_config='PLUG_SETTLE=1\nPREWARM=1\nPREWARM_SETTLE=0\nRIDE_OUT=0\n', extra_config='X25=1\n')
     open(os.path.join(r.app, 'data', 'prewarm_phone.h264'), 'w').write('phone')
     if old_state:
         st = os.path.join(r.data, 'state')
@@ -891,7 +931,7 @@ def test_engine_ride_out():
         while time.time() < end and 'ride out 1: picture back' not in r.carplay_log():
             time.sleep(0.1)
         lg = r.carplay_log()
-        check('ride out 1: USB link lost; port and decoder kept for 5 s' in lg and 'ride out 1: picture back' in lg,
+        check('ride out 1 (link-lost): port kept in CarPlay mode for 5 s' in lg and 'ride out 1: picture back' in lg,
               'ride: logged (lost, picture back)')
         check(count(r, 'receiver start run') == 2, 'ride: a fresh receiver (%d starts)' % count(r, 'receiver start run'))
         check(count(r, 'roleswitch session') == 1 and count(r, 'switch back') == 0,
@@ -903,7 +943,8 @@ def test_engine_ride_out():
         check(count(r, 'switch back') == 1, 'ride: quit still hands the port back')
     finally:
         r.done()
-    # the iPhone does not come back: the session ends as before after RIDE_OUT_SECS (and reconnects)
+    # the iPhone does not come back in CarPlay mode: no end, a re-acquire (owner 2026-12-21: never give up
+    # the port): switch back to host, the iPhone seen again, the role switch again; the viewer is kept
     r = Rig(extra_config='RIDE_OUT_SECS=5\n')
     try:
         r.env['CP_TEST_RIDE_NOVIDEO'] = '1'
@@ -911,15 +952,68 @@ def test_engine_ride_out():
         r.start_engine()
         r.send('fg')
         check(r.expect('state live', 15), 'ride gone: live')
+        n_view = count(r, 'viewer start')
         t_drop = time.time()
         open(os.path.join(r.log, 'droplink_ride'), 'w').close()
-        check(r.expect('state closing', 15), 'ride gone: closing after the ride-out')
+        check(r.wait_event('switch back', 15), 'ride gone: switch back to host for a re-acquire')
         took = time.time() - t_drop
-        check(4.5 <= took <= 9, 'ride gone: after RIDE_OUT_SECS (%.1f s)' % took)
-        check('ride out 1: the iPhone did not come back in 5 s: ending as before' in r.carplay_log(), 'ride gone: logged')
-        check(r.wait_event('switch back', 10), 'ride gone: the port goes back to the car')
+        check(4.5 <= took <= 10, 'ride gone: after RIDE_OUT_SECS (%.1f s)' % took)
+        end = time.time() + 15
+        while time.time() < end and count(r, 'roleswitch session') < 2:
+            time.sleep(0.1)
+        check(count(r, 'roleswitch session') == 2, 'ride gone: the role switch again (%d)' % count(r, 'roleswitch session'))
+        lg = r.carplay_log()
+        check('re-acquiring it' in lg and 're-acquire 1: the iPhone is on the bus' in lg, 'ride gone: logged')
+        check(not any(l.startswith('state closing') for l in r.seen) and count(r, 'viewer start') == n_view,
+              'ride gone: never closing, the viewer (warm decoder) kept')
+        os.remove(os.path.join(r.log, 'rode'))            # the next receiver gets a picture
+        open(os.path.join(r.t_dir(), 'exit_request'), 'w').write('phone-silent\n')
+        end = time.time() + 20
+        while time.time() < end and 'picture back' not in r.carplay_log():
+            time.sleep(0.1)
+        check('picture back' in r.carplay_log(), 'ride gone: phone-silent ridden out too, picture back')
         r.send('quit')
         check(r.expect('bye', 20), 'ride gone: quit -> bye')
+        check(r.wait_event('switch back', 10), 'ride gone: quit hands the port back')
+    finally:
+        r.done()
+    # the iPhone stays away in host mode: port power cycles (backoff), none while a USB stick is on the port
+    r = Rig(extra_config='RIDE_OUT_SECS=5\n')
+    try:
+        r.env['CP_TEST_RIDE_NOVIDEO'] = '1'
+        r.env['CP_TEST_RA_BACKOFF'] = '1,2'
+        r.plug()
+        r.start_engine()
+        r.send('fg')
+        check(r.expect('state live', 15), 'ride cycle: live')
+        open(os.path.join(r.log, 'droplink_ride'), 'w').close()
+        r.plug(False)
+        check(r.wait_event('roleswitch cycle', 25), 'ride cycle: the port power-cycled with no iPhone')
+        check(r.expect('state replug', 15), 'ride cycle: "plug in again" after the second cycle')
+        d = os.path.join(r.usb, '1-1')
+        os.makedirs(d)
+        open(os.path.join(d, 'idVendor'), 'w').write('0781\n')         # a USB stick
+        time.sleep(1.0)
+        n = count(r, 'roleswitch cycle')
+        time.sleep(4.0)
+        check(count(r, 'roleswitch cycle') == n and 'another USB device is on the console port' in r.carplay_log(),
+              'ride cycle: no power cycle with a stick on the port')
+        check(not any(l.startswith('state closing') for l in r.seen), 'ride cycle: still not giving up')
+        r.send('quit')
+        check(r.expect('bye', 20), 'ride cycle: quit -> bye')
+    finally:
+        r.done()
+    # the owner's end is never ridden out
+    r = Rig(extra_config='RIDE_OUT_SECS=5\n')
+    try:
+        r.plug()
+        r.start_engine()
+        r.send('fg')
+        check(r.expect('state live', 15), 'ride owner: live')
+        open(os.path.join(r.log, 'unplug'), 'w').close()                # the phone's TEARDOWN
+        check(r.expect('state closing', 15) or r.expect('state ended', 15), 'ride owner: TEARDOWN ends the session')
+        r.send('quit')
+        check(r.expect('bye', 20), 'ride owner: quit -> bye')
     finally:
         r.done()
     # RIDE_OUT=0: the receiver is not told to ride out (X15_RIDE_OUT=0): the old way
@@ -1079,8 +1173,8 @@ def test_adapter():
         say('hello g80app/1 en 1280 720')       # fullscreen (launcher 1.4.0)
         check(lines('ready', 3), 'adapter: ready right after hello')
         check(lines('menu-label ride-out Bad cable guard: On', 2), 'adapter: sends initial ride-out label')
-        check(lines('menu-label on-plug Auto-start on plug: Off', 2), 'adapter: sends initial on-plug label')
-        check(lines('menu-label warm-boot Prewarm at boot: Off', 2), 'adapter: sends initial warm-boot label')
+        check(lines('menu-label on-plug Auto-start on plug: On', 2), 'adapter: sends initial on-plug label (on by default)')
+        check(lines('menu-label warm-boot Prewarm at boot: On', 2), 'adapter: sends initial warm-boot label (on by default)')
         check(lines('title Plug in iPhone'), 'adapter: tile says Plug in iPhone')
         say('ping 5')
         check(lines('pong 5', 2), 'adapter: ping answered')
@@ -1093,13 +1187,21 @@ def test_adapter():
         check(r.wait_event('viewer resume'), 'adapter fg -> engine -> viewer resume')
         say('key back press')
         check(lines('back-handled', 1), 'adapter: BACK answered at once (launcher 150 ms rule)')
-        check(lines('park', 2), 'adapter: BACK press -> park (no wait for the release)')
+        check(r.wait_event('receiver key N back 1'), 'adapter (JOG=knob): BACK press -> AC Back on the phone')
         say('key back release')
-        check(lines('title Live - tap to show', 2), 'adapter: tile says Live - tap to show while parked')
-        check(r.wait_event('viewer suspend'), 'park -> picture off (viewer suspend)')
-        say('fg')                              # the tile: launcher unparks and sends fg
+        check(r.wait_event('receiver key N back 0'), 'adapter (JOG=knob): BACK release -> AC Back up')
+        say('key push press')
+        check(r.wait_event('receiver key N select 1'), 'adapter (JOG=knob): push press -> select down')
+        say('key push release')
+        check(r.wait_event('receiver key N select 0'), 'adapter (JOG=knob): push release -> select up')
+        say('key up press')
+        check(r.wait_event('receiver key T 0 -1'), 'adapter (JOG=knob): tilt up -> T 0 -1')
         say('key jog press 3')
         check(r.wait_event('receiver key J 3'), 'adapter: jog -> engine -> receiver')
+        say('bg')                              # HOME or MENU -> Minimize keeps CarPlay alive in background
+        check(r.wait_event('viewer suspend'), 'HOME / bg -> picture off (viewer suspend)')
+        check(r.wait_event('receiver key N reset'), 'HOME / bg -> knob reset')
+        say('fg')                              # the tile: launcher unparks and sends fg
         say('menu hud-clear')                  # MENU > Clear navi arrow (launcher 1.5.0)
         check(r.wait_event('receiver key H clear'), 'adapter: menu hud-clear -> engine -> receiver H clear')
         say('menu ride-out')                   # MENU > Bad cable guard toggle (launcher 1.7.0)
@@ -1109,9 +1211,9 @@ def test_adapter():
         cfg_txt = open(os.path.join(r.data, 'config.txt')).read()
         check('RIDE_OUT=0' in cfg_txt, 'adapter: RIDE_OUT=0 saved to Documents/carplay/config.txt')
         say('menu warm-boot')
-        check(lines('menu-label warm-boot Prewarm at boot: On', 2), 'adapter: warm-boot toggled On')
+        check(lines('menu-label warm-boot Prewarm at boot: Off', 2), 'adapter: warm-boot toggled Off')
         cfg_txt = open(os.path.join(r.data, 'config.txt')).read()
-        check('WARM_AT_BOOT=1' in cfg_txt, 'adapter: WARM_AT_BOOT=1 saved to Documents/carplay/config.txt')
+        check('WARM_AT_BOOT=0' in cfg_txt, 'adapter: WARM_AT_BOOT=0 saved to Documents/carplay/config.txt')
         say('key back long')                   # held BACK: nothing (it parks on the press only)
         say('quit')                            # the launcher menu's Stop CarPlay
         check(r.wait_event('roleswitch switch back', 15), 'Stop CarPlay (quit): the session is torn down')
@@ -1157,8 +1259,230 @@ def test_engine_boot_warm():
         shutil.rmtree(wdir, ignore_errors=True)
 
 
+def fake_cert(n=600):
+    body = [0x30, 0x82, (n - 4) >> 8, (n - 4) & 0xff] + [0x5a] * (n - 4)
+    return bytes(bytearray(body))
+
+
+def test_prime():
+    """The boot prime (cp_root.sh g80carplay-prime -> cp_prime.py; spec 80 section 10.3) and the engine's
+    start from its RAM stage; the receiver's use of the cached certificate."""
+    import x8_receiver as X8
+    check(X8.valid_certificate(fake_cert()) is not None, 'cert: a whole DER certificate is valid')
+    check(X8.valid_certificate(fake_cert()[:-1]) is None, 'cert: a cut one is not')
+    check(X8.valid_certificate(b'\x31\x82' + fake_cert()[2:]) is None, 'cert: not a SEQUENCE is not')
+    check(X8.valid_certificate(b'') is None and X8.valid_certificate(None) is None, 'cert: nothing is not')
+    tmp = tempfile.mkdtemp(prefix='cpprime')
+    try:
+        cp = os.path.join(tmp, 'c.der')
+        open(cp, 'wb').write(fake_cert())
+        os.chmod(cp, 0o600)
+        check(X8.cached_certificate(cp) is not None, 'cert cache: 0600 own file used')
+        os.chmod(cp, 0o644)
+        check(X8.cached_certificate(cp) is None, 'cert cache: readable by others = ignored (read the chip)')
+        check(X8.cached_certificate(os.path.join(tmp, 'none')) is None and X8.cached_certificate('') is None,
+              'cert cache: no file = read the chip')
+
+        build = os.path.join(HERE, 'build', 'carplay')
+        if not os.path.isfile(os.path.join(build, 'lib', 'cp_prime.py')):
+            print('skip prime with the built app (run ./build.sh first)')
+            return
+        app = os.path.join(tmp, 'sd', 'g80apps', 'carplay')
+        shutil.copytree(build, app)
+        shutil.copy(os.path.join(HERE, 'cp_prime.py'), os.path.join(app, 'lib', 'cp_prime.py'))
+        shutil.copy(os.path.join(HERE, 'lib', 'x8_receiver.py'), os.path.join(app, 'lib', 'x8_receiver.py'))
+        shutil.copy(os.path.join(HERE, 'cp_root.sh'), os.path.join(app, 'bin', 'cp_root.sh'))
+        base = os.path.join(tmp, 'base')
+        usb = os.path.join(tmp, 'usb')
+        os.makedirs(usb)
+        chip = os.path.join(tmp, 'chip.der')
+        open(chip, 'wb').write(fake_cert(812))
+        mfd = os.path.join(tmp, 'mfd-iap2')
+        open(mfd, 'w').close()
+        env = dict(os.environ)
+        env.update({'CP_RUN_BASE': base, 'CP_PYTHON': CHILD_PY, 'CP_USB_ROOT': usb, 'CP_PRIME_FAKE_CHIP': chip,
+                    'CP_MFD': mfd, 'CP_PRIME_NO_NETLINK': '1'})
+
+        def prime(*extra):
+            t0 = time.time()
+            rc = subprocess.call(['bash', os.path.join(app, 'bin', 'cp_root.sh'), 'g80carplay-prime', app] + list(extra),
+                                 env=env, stdout=open(os.devnull, 'w'), stderr=subprocess.STDOUT)
+            st = {}
+            try:
+                for line in open(os.path.join(base, 'stage', 'prime.txt')).read().splitlines():
+                    k, _, v = line.partition('=')
+                    st[k] = v
+            except IOError:
+                pass
+            return rc, st, time.time() - t0
+        rc, st, took = prime()
+        stage = os.path.join(base, 'stage')
+        check(rc == 0 and st.get('state') == 'done' and st.get('port') == 'ready', 'prime: done, port ready (%r)' % st)
+        check(st.get('chip_cert') == '812 bytes' and oct(os.stat(os.path.join(stage, 'chip_cert.der')).st_mode & 0o777) == oct(0o600),
+              'prime: the chip certificate saved once, 0600')
+        check(os.path.isfile(os.path.join(stage, 'lib', 'cp_engine.py')) and os.path.isfile(os.path.join(stage, 'stamp'))
+              and os.path.isfile(os.path.join(stage, 'data', 'prewarm.h264')), 'prime: the engine staged in RAM')
+        compiled = [f for f in os.listdir(os.path.join(stage, 'lib')) if f.endswith('.pyc')] + \
+            (os.listdir(os.path.join(stage, 'lib', '__pycache__')) if os.path.isdir(os.path.join(stage, 'lib', '__pycache__')) else [])
+        check(len(compiled) >= 10, 'prime: compiled once (%d files)' % len(compiled))
+        check(took < 20, 'prime: quick (%.1f s)' % took)
+        open(chip, 'wb').write(b'junk')                  # a second run keeps the first read (one read per boot)
+        rc, st, _ = prime()
+        check(st.get('chip_cert') == 'kept', 'prime again: the certificate kept, the chip not read twice (%r)' % st)
+        shutil.rmtree(base)
+        rc, st, _ = prime()
+        check(st.get('chip_cert', '').startswith('invalid') and not os.path.exists(os.path.join(stage, 'chip_cert.der')),
+              'prime: a bad read is not saved (%r)' % st)
+        open(chip, 'wb').write(fake_cert(812))
+        shutil.rmtree(base)
+        os.makedirs(os.path.join(usb, '1-1'))
+        open(os.path.join(usb, '1-1', 'idVendor'), 'w').write('05ac\n')
+        rc, st, _ = prime()
+        check(st.get('port') == 'phone-on-port' and not os.path.exists(os.path.join(stage, 'chip_cert.der')),
+              'prime: an iPhone on the bus = the chip is not read (%r)' % st)
+        shutil.rmtree(base)
+        shutil.rmtree(os.path.join(usb, '1-1'))
+        rc, st, _ = prime('--no-port')
+        check(st.get('port', '').startswith('cancelled') and 'chip_cert' not in st and
+              os.path.isfile(os.path.join(stage, 'lib', 'cp_engine.py')),
+              'prime --no-port (a stick): no port part, the stage still made (%r)' % st)
+        rc = subprocess.call(['bash', os.path.join(app, 'bin', 'cp_root.sh'), 'g80carplay-prime', '/tmp/evil'], env=env,
+                             stdout=open(os.devnull, 'w'), stderr=subprocess.STDOUT)
+        check(rc == 2, 'prime: refuses a folder that is not g80apps/carplay')
+
+        # the engine starts from the stage when it matches the card; a changed card = from the card
+        def engine_from():
+            data = os.path.join(tmp, 'sd', 'Documents', 'carplay')
+            if not os.path.isdir(data):
+                os.makedirs(data)
+            open(os.path.join(data, 'config.txt'), 'w').write('SIMULATE=0\n')
+            e2 = dict(env)
+            e2.update({'CP_FAKE_BIN': os.path.join(tmp, 'nofake'), 'CP_NO_VIEW': '1', 'CP_X15_PID': os.path.join(tmp, 'x.pid')})
+            p = subprocess.Popen(['bash', os.path.join(app, 'bin', 'cp_root.sh'), 'g80carplay', app, data, '1', '1280', '720'],
+                                 env=e2, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            end = time.time() + 15
+            lg = ''
+            while time.time() < end and 'engine start' not in lg:
+                time.sleep(0.1)
+                try:
+                    lg = open(os.path.join(data, 'carplay.log')).read()
+                except IOError:
+                    pass
+            p.kill()
+            p.wait()
+            os.remove(os.path.join(data, 'carplay.log'))
+            return lg
+        prime()
+        lg = engine_from()
+        check('from the boot RAM stage' in lg, 'engine: started from the RAM stage (%s)' % lg[-200:])
+        check('from the boot read' in lg, 'engine: hands the cached certificate to the receiver')
+        open(os.path.join(app, 'lib', 'cp_proto.pyc'), 'wb').write(b'stray')   # left by an older bin/carplay
+        lg = engine_from()
+        check('from the boot RAM stage' in lg, 'engine: a stray .pyc on the card does not make the stage stale')
+        with open(os.path.join(app, 'lib', 'cp_hud.py'), 'a') as f:
+            f.write('\n# changed on the card\n')
+        lg = engine_from()
+        check('from the card' in lg, 'engine: a changed card = copied from the card, not the stale stage')
+    finally:
+        subprocess.call(['pkill', '-9', '-f', tmp])
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _hid_walk(desc):
+    size = count = total = depth = i = 0
+    while i < len(desc):
+        prefix = desc[i]
+        ln = 4 if (prefix & 0x03) == 3 else (prefix & 0x03)
+        val = 0
+        for b in reversed(desc[i + 1:i + 1 + ln]):
+            val = (val << 8) | b
+        tag = prefix & 0xFC
+        if tag == 0x74:
+            size = val
+        elif tag == 0x94:
+            count = val
+        elif tag == 0x80:
+            total += size * count
+        elif tag == 0xA0:
+            depth += 1
+        elif tag == 0xC0:
+            depth -= 1
+        i += 1 + ln
+    return total, depth == 0
+
+
+def test_knob_hid():
+    """Knob HID descriptor validity, /info gating, and Live15 knob report state machine."""
+    import x8_receiver as X8
+    import x15_live as L15
+    import threading
+    bits, bal = _hid_walk(X8.KNOB_DESCRIPTOR)
+    check(bits == 32 and bal, 'knob HID descriptor: 32 input bits (4 bytes), balanced collections (%d, %s)' % (bits, bal))
+    check(X8.knob_report() == bytearray([0, 0, 0, 0]), 'knob report rest')
+    check(X8.knob_report(select=True, back=True, wheel=-1) == bytearray([0x05, 0, 0, 0xFF]),
+          'knob report select+back+wheel -1')
+    check(X8.knob_report(home=True, x=-200, y=200, wheel=200) == bytearray([0x02, 0x81, 0x7F, 0x7F]),
+          'knob report clamps to -127..127 and sets home bit')
+
+    old = (X8.KNOB_HID, X8.PRIMARY_INPUT)
+    try:
+        X8.KNOB_HID, X8.PRIMARY_INPUT = False, 0
+        info_off = X8.info_plist()
+        check(len(info_off['hidDevices']) == 2 and info_off['displays'][0]['primaryInputDevice'] == 0,
+              '/info with KNOB_HID=False keeps exact 2-device layout')
+        X8.KNOB_HID, X8.PRIMARY_INPUT = True, 1
+        info_on = X8.info_plist()
+        hids = info_on['hidDevices']
+        check(len(hids) == 3 and hids[2]['uuid'] == '3' and hids[2]['name'] == 'Knob'
+              and hids[2]['displayUUID'] == X8.DISPLAY_UUID
+              and info_on['displays'][0]['primaryInputDevice'] == 1
+              and info_on['displays'][0]['features'] == 0x0A,
+              '/info with KNOB_HID=True adds Knob uuid 3 and sets primaryInputDevice=1')
+    finally:
+        X8.KNOB_HID, X8.PRIMARY_INPUT = old
+
+    # Drive Live15's knob methods directly with send_hid stubbed out (no phone capture needed).
+    sent = []
+    rx = object.__new__(L15.Live15)
+    rx.quit = False
+    rx.knob_lock = threading.Lock()
+    rx.knob_select = False
+    rx.knob_home = False
+    rx.knob_back = False
+    rx.knob_tilt = (0, 0)
+    rx.knob_tilt_gen = 0
+    rx.send_hid = lambda uid, rep: (sent.append((uid, bytes(rep))), True)[1]
+    rx.knob_wheel(2)
+    check(sent == [(3, b'\x00\x00\x00\x02'), (3, b'\x00\x00\x00\x00')], 'knob_wheel emits delta then rest')
+    del sent[:]
+    rx.knob_button('select', True)
+    rx.knob_button('back', True)
+    rx.knob_wheel(-1)
+    rx.knob_nudge(-1, 0)
+    check(sent == [(3, b'\x01\x00\x00\x00'), (3, b'\x05\x00\x00\x00'),
+                   (3, b'\x05\x00\x00\xff'), (3, b'\x05\x00\x00\x00'),
+                   (3, b'\x05\x81\x00\x00')], 'knob button + wheel + nudge combine cleanly: %r' % (sent,))
+    del sent[:]
+    time.sleep(0.15)
+    check(sent == [(3, b'\x05\x00\x00\x00')], 'knob nudge auto-centres after 80 ms keeping held buttons: %r' % (sent,))
+    del sent[:]
+    rx.knob_reset()
+    check(sent == [(3, b'\x00\x00\x00\x00')], 'knob_reset clears held buttons')
+    del sent[:]
+    rx.knob_reset()
+    check(sent == [], 'knob_reset is a no-op when already at rest')
+    # A superseding nudge invalidates the earlier timer.
+    rx.knob_nudge(0, -1)
+    time.sleep(0.03)
+    rx.knob_nudge(0, 1)
+    time.sleep(0.15)
+    check(sent == [(3, b'\x00\x00\x81\x00'), (3, b'\x00\x00\x7f\x00'), (3, b'\x00\x00\x00\x00')],
+          'superseding nudge cancels earlier centre timer: %r' % (sent,))
+
+
 def main(argv):
     test_proto()
+    test_knob_hid()
     test_view_shape()
     test_cover_text()
     test_port_pure()
@@ -1169,6 +1493,7 @@ def main(argv):
         test_engine_speedup()
         test_engine_port()
         test_engine_ride_out()
+        test_prime()
         test_engine_boot_warm()
         test_engine_x25()
         test_adapter()

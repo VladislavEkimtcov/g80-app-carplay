@@ -219,15 +219,31 @@ class Session(object):
         self.video_t = None
         self.rides = 0                   # RIDE_OUT: lost links ridden out in this session
         self.ride_t = None               # when the current ride-out began (or its marker was first seen)
-        self.ride_until = None           # the current ride-out's deadline (None: not riding)
-        self.ride_rx_ok = False          # the ride-out's fresh receiver read the chip certificate
+        self.ride_pause_until = 0.0
+        self.ra_fails = 0                # re-acquires in a row that gave no picture (they space out)
         self.lost_seen = None            # when <tmp>/link_lost was first seen with the receiver still ending
+        # persistent ride-out (owner 2026-12-21: "do not give up the port at all, focus on reconnecting"):
+        # None | 'device' (port kept in CarPlay mode, receivers restarted) | 'rx_pause' | 'ra_stop' |
+        # 'ra_back' (switch back to host for a re-acquire) | 'ra_host' | 'ra_wait' (host mode: wait for
+        # the iPhone as a device, power-cycle the port while it stays away) | 'ra_go' (role switch again)
+        self.ride_phase = None
+        self.ride_phase_until = None
+        self.ra_n = 0                    # re-acquires in this session
+        self.ra_present_t = None         # the iPhone seen on the host bus since
+        self.ra_host_t = None            # host mode since (re-acquire)
+        self.ra_cycles = 0               # port power cycles in this re-acquire
+        self.ra_next_cycle = None
+        self.ra_stick_logged = False
 
     # -- helpers
     def log(self, msg):
         self.e.log('session: ' + msg)
 
     def request_exit(self, reason):
+        # the bad cable guard: an engine-side link failure goes straight to the reconnect, never through
+        # <tmp>/exit_request (the viewer closes on that file, and with it the warm decoder)
+        if self.ride_takeover(time.time(), reason):
+            return
         if common.request_exit(self.e.t, reason, 'engine'):
             self.log('exit requested: %s' % reason)
 
@@ -293,6 +309,8 @@ class Session(object):
         if s not in self.TEARDOWN:
             self.observe(now)
         if self.exit_file() and s not in self.TEARDOWN:
+            if self.ride_takeover(now, common.exit_reason(self.e.t) or 'exit'):
+                return
             self.exit_reason = common.exit_reason(self.e.t) or 'exit'
             self.log('exit: %s at %.0f s' % (self.exit_reason, now - self.t0))
             self._goto('rx_stop', now + 10)
@@ -390,6 +408,9 @@ class Session(object):
             self._goto('switch_back', now + max(60, self.e.cfg['PORT_QUIET_MAX'] + 40))
             return
         if s == 'switch_back':
+            if self.rs is None and not self.e.sim and self.ride_phase is not None and otg_mode() == 'device':
+                self.log('the port is in device mode with no role switch running: handed back after the session')
+                self.e.port_device_t = now
             if self.rs is not None and self.rs.alive():
                 if now < self.until:
                     return
@@ -422,18 +443,95 @@ class Session(object):
         if s == 'over':
             self.done = True
 
-    RIDE_MAX = 5                         # ride-outs per session; a cable worse than that ends it as before
+    # link failures the bad cable guard (RIDE_OUT=1) turns into a reconnect instead of the end; the owner's
+    # own ends (Stop CarPlay, app closed, ACC off, the phone's TEARDOWN) are never in it
+    PERSIST_REASONS = ('link-lost', 'phone-silent', 'receiver-died', 'roleswitch-ended', 'no-certificate')
+    # s in host mode with no iPhone before each port power cycle (CP_TEST_RA_BACKOFF: host tests only)
+    RA_CYCLE_BACKOFF = tuple([float(x) for x in (os.environ.get('CP_TEST_RA_BACKOFF') or '10,30,60,120,300').split(',')])
+
+    def _clear_markers(self, *names):
+        import glob
+        for n in names:
+            for path in glob.glob(os.path.join(self.e.t, n)):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
+    def _ride_phase(self, phase, until=None):
+        self.ride_phase, self.ride_phase_until = phase, until
+
+    def ride_takeover(self, now, reason):
+        """RIDE_OUT=1: an exit asked for by a link failure after the first role switch becomes a reconnect
+        (the session, the viewer and its warm decoder stay). True when taken over."""
+        e = self.e
+        if e.cfg['RIDE_OUT'] != 1 or reason not in self.PERSIST_REASONS or 'switch' not in self.times.at:
+            return False
+        self._clear_markers('exit_request', 'exit_request.*', 'ready', 'link_lost')
+        self._ride_lost(now, reason)
+        return True
+
+    def _ride_lost(self, now, why):
+        e = self.e
+        self.rides += 1
+        self.ride_t = now
+        self.video, self.ncm_up = False, False
+        self.lost_seen = None
+        e.set_word('connecting')
+        if self.rs is not None and self.rs.alive():
+            self.log('ride out %d (%s): port kept in CarPlay mode for %d s, a fresh receiver waits for the iPhone'
+                     % (self.rides, why, e.cfg['RIDE_OUT_SECS']))
+            self._ride_phase('device_rx_end', now + 10)
+        else:
+            self.log('ride out %d (%s): no role switch running: re-acquiring the iPhone in host mode' % (self.rides, why))
+            if self.rs is not None:
+                self.rs_result = read_results(os.path.join(e.out, 'roleswitch', 'session.txt'))
+            self.rs = None
+            self._reacquire_host(now)
+
+    def _start_ride_rx(self, now):
+        self._clear_markers('ready', 'link_lost')
+        self.rx = self.e.start_receiver()
+        self.rx_t = now
+
+    def _reacquire_host(self, now):
+        """The port must be in host mode to see the iPhone again: hand it back if it is not."""
+        e = self.e
+        if not e.sim and otg_mode() == 'device':
+            e.start_port('host', now)
+            self._ride_phase('ra_host', now + 70)
+        else:
+            self._ra_wait(now)
+
+    def _ra_wait(self, now):
+        if self.ride_phase == 'ra_go':
+            self.ra_fails += 1
+        self.ra_n += 1
+        self.ra_present_t = None
+        self.ra_host_t = now
+        self.ra_cycles = 0
+        self.ra_next_cycle = now + self.RA_CYCLE_BACKOFF[0]
+        self.ra_stick_logged = False
+        self.log('re-acquire %d: host mode, waiting for the iPhone on the bus' % self.ra_n)
+        # a moment before the first look (the port settles); attempts that failed space out (chip reads)
+        self._ride_phase('ra_wait', now + min(3 + 5 * self.ra_fails, 30))
 
     def ride(self, now):
-        """RIDE_OUT=1 (owner, 2026-12-16: ride out a bad cable). The receiver ended on a lost link but left
-        <tmp>/link_lost instead of an exit request: the port stays in CarPlay mode (the role switch keeps
-        holding it), the viewer and its warm decoder stay, and a fresh receiver waits for the iPhone, which
-        after a short drop configures the gadget again by itself (car 2026-12-16: 13 s after the drop, while
-        the old switch back was still waiting for a quiet line). Not back in RIDE_OUT_SECS: the session ends
-        the old way (switch back to the car's iPod mode). True while it owns the tick."""
+        """The bad cable guard (RIDE_OUT=1). Owner 2026-12-16: ride out a bad cable; 2026-12-21: "WAY more
+        persistent, do not give up the port at all, focus on re-establishing the connection".
+        1. Link lost: the role switch keeps the port in CarPlay mode, the viewer keeps its warm decoder, and
+           a fresh receiver waits for the iPhone, restarted as often as it ends (car 2026-12-16: the phone
+           configured the gadget again by itself 13 s after a drop). No limit on the number of drops.
+        2. Not back in RIDE_OUT_SECS: re-acquire. Switch back to host mode (the quiet gate as always), wait
+           for the iPhone as a USB device, then the role switch again at once (the viewer still kept).
+        3. The iPhone does not show up in host mode (it can stay a USB host after a lost link: docs/47 2):
+           power-cycle the port (UCS, car-proven in Excursion 19) after 10, 30, 60, 120 s, then every 5 min;
+           never while another USB device (a stick) is on the console port.
+        It ends only the owner's way (Stop CarPlay, the app closed, ACC off) or by the phone's TEARDOWN.
+        True while it owns the tick."""
         e = self.e
         lost = os.path.join(e.t, 'link_lost')
-        if os.path.exists(lost):
+        if os.path.exists(lost) and self.ride_phase in (None, 'device', 'ra_go'):
             if self.rx is not None and self.rx.alive():
                 if self.lost_seen is None:
                     self.lost_seen = now
@@ -441,53 +539,146 @@ class Session(object):
                     self.log('ride out: the receiver did not end in 10 s: kill -9')
                     self.rx.signal(signal.SIGKILL)
                 return True
-            for n in ('link_lost', 'ready'):
-                try:
-                    os.remove(os.path.join(e.t, n))
-                except OSError:
-                    pass
-            self.rides += 1
-            if self.rides > self.RIDE_MAX:
-                self.log('ride out: link lost again (%d in this session): ending as before' % self.rides)
-                self.request_exit('link-lost')
+            why = 'link-lost'
+            try:
+                why = (open(lost).read().split() + ['', 'link-lost'])[1] or 'link-lost'
+            except Exception:
+                pass
+            self._clear_markers('link_lost', 'ready')
+            self._ride_lost(now, why)
+            return True
+        ph = self.ride_phase
+        if ph is None:
+            return False
+        if ph == 'ra_go':
+            if self.video:
+                self.log('ride out %d: picture back %.1f s after the link was lost (re-acquire %d)' % (
+                    self.rides, now - self.ride_t, self.ra_n))
+                self.ra_fails = 0
+                self._ride_phase(None)
+            return False
+        if ph == 'device_rx_end':
+            if self.rx is not None and self.rx.alive():
+                if now < self.ride_phase_until:
+                    return True
+                self.log('ride out: the receiver did not end in 10 s: kill -9')
+                self.rx.signal(signal.SIGKILL)
+            self._start_ride_rx(now)
+            self._ride_phase('device', now + e.cfg['RIDE_OUT_SECS'])
+            return True
+        if ph == 'device':
+            if self.video:
+                self.log('ride out %d: picture back %.1f s after the link was lost' % (self.rides, now - self.ride_t))
+                self._ride_phase(None)
+                return False
+            if now >= self.ride_phase_until:
+                self.log('ride out %d: the iPhone did not come back in %d s in CarPlay mode: re-acquiring it' % (
+                    self.rides, e.cfg['RIDE_OUT_SECS']))
+                self._ride_phase('ra_stop')
                 return True
-            self.ride_t, self.ride_until, self.ride_rx_ok = now, now + e.cfg['RIDE_OUT_SECS'], False
-            self.lost_seen = None
-            self.video, self.ncm_up = False, False
-            self.log('ride out %d: USB link lost; port and decoder kept for %d s, a fresh receiver waits for the '
-                     'iPhone' % (self.rides, e.cfg['RIDE_OUT_SECS']))
-            e.set_word('connecting')
-            self.rx = e.start_receiver()
-            self.rx_t = now
-            return True
-        if self.ride_until is None:
-            return False
-        if self.video:
-            self.log('ride out %d: picture back %.1f s after the link was lost' % (self.rides, now - self.ride_t))
-            self.ride_until = None
-            return False
-        if now >= self.ride_until:
-            self.log('ride out %d: the iPhone did not come back in %d s: ending as before' % (
-                self.rides, e.cfg['RIDE_OUT_SECS']))
-            self.ride_until = None
-            self.request_exit('link-lost')
-            return True
-        if not self.ride_rx_ok:
             ready = ''
             try:
                 ready = open(os.path.join(e.t, 'ready')).read().strip()
             except Exception:
                 pass
-            if e.sim or ready == 'ok':
-                self.ride_rx_ok = True
-            elif ready or not self.rx.alive():
-                self.log('ride out %d: the fresh receiver %s: ending' % (self.rides, 'has no chip certificate'
-                                                                       if ready == 'nocert' else 'ended'))
-                self.ride_until = None
-                self.request_exit('no-certificate' if ready == 'nocert' else 'receiver-died')
-                return True
+            if self.rx is not None and self.rx.alive() and ready != 'nocert':
+                return False                       # supervise() watches for the picture (status 'video')
+            if self.rx is None or not self.rx.alive() or ready == 'nocert':
+                if self.rx is not None and self.rx.alive():
+                    self.rx.signal(signal.SIGKILL)
+                self.log('ride out %d: the receiver %s: a fresh one in 3 s' % (
+                    self.rides, 'has no chip certificate' if ready == 'nocert' else 'ended'))
+                self.ride_pause_until = now + 3            # the chip fails a quick second certificate read
+                self.ride_phase = 'rx_pause'
+            return True
+        if ph == 'rx_pause':
+            if now >= self.ride_pause_until:
+                self._start_ride_rx(now)
+                self.ride_phase = 'device'                 # the window is not renewed
+            return True
+        if ph == 'ra_stop':
+            if self.rx is not None and self.rx.alive():
+                self.rx.signal(signal.SIGKILL)
+            self.rx = None
+            e.ifconfig_down()
+            e.sync()
+            if self.rs is not None and self.rs.alive():
+                touch(os.path.join(e.t, 'switch_back'))
+                self._ride_phase('ra_back', now + max(60, e.cfg['PORT_QUIET_MAX'] + 40))
             else:
+                self.rs = None
+                self._reacquire_host(now)
+            return True
+        if ph == 'ra_back':
+            if self.rs is not None and self.rs.alive():
+                if now < self.ride_phase_until:
+                    return True
+                self.log('re-acquire: the role switch did not end after the switch-back request: forcing host mode')
+                self.rs.signal(signal.SIGKILL)
+                self.rs = None
+                e.force_host()
+                self._ride_phase('ra_host', now + 30)
                 return True
+            r = read_results(os.path.join(e.out, 'roleswitch', 'session.txt'))
+            self.rs = None
+            self._clear_markers('switch_back')
+            self.log('re-acquire: switch back: quiet %s after %s s, %s' % (
+                r.get('quiet', '-'), r.get('quiet_waited', '-'),
+                'LEFT IN DEVICE MODE' if r.get('left_device') == 'True' else 'host %s' % r.get('restored_host', '-')))
+            if r.get('left_device') == 'True':
+                # the line is still busy: the iPhone is probably still talking to the gadget, so give it
+                # another CarPlay-mode window first (the port is still ours)
+                self._start_ride_rx(now)
+                self._ride_phase('device', now + e.cfg['RIDE_OUT_SECS'])
+                self.log('re-acquire: the link is busy: another %d s in CarPlay mode' % e.cfg['RIDE_OUT_SECS'])
+                return True
+            self._ra_wait(now)
+            return True
+        if ph == 'ra_host':
+            busy = e.port_busy() or (e.host_proc is not None and e.host_proc.alive())
+            if busy and now < self.ride_phase_until:
+                return True
+            if not e.sim and otg_mode() == 'device':
+                self.log('re-acquire: the port is still in device mode (busy line): another %d s in CarPlay mode'
+                         % e.cfg['RIDE_OUT_SECS'])
+                self._start_ride_rx(now)
+                self._ride_phase('device', now + e.cfg['RIDE_OUT_SECS'])
+                return True
+            self._ra_wait(now)
+            return True
+        if ph == 'ra_wait':
+            if now < self.ride_phase_until:
+                return True
+            if e.phone_present():
+                if self.ra_present_t is None:
+                    self.ra_present_t = now
+                    self.log('re-acquire %d: the iPhone is on the bus %.1f s after host mode' % (
+                        self.ra_n, now - self.ra_host_t))
+                if now - self.ra_present_t < e.cfg['PLUG_SETTLE'] or e.port_busy():
+                    return True                    # the car's own iPod check first, as after a plug-in
+                self._clear_markers('ready', 'link_lost', 'switch_back')
+                self.rx, self.rs = None, None
+                self.overlapped, self.rx_retried = False, False
+                self._ride_phase('ra_go')
+                e.set_word('connecting')
+                self._goto('receiver')
+                return True
+            self.ra_present_t = None
+            if e.sim or e.port_busy() or now < self.ra_next_cycle:
+                return True
+            if e.console_foreign():
+                if not self.ra_stick_logged:
+                    self.ra_stick_logged = True
+                    self.log('re-acquire %d: another USB device is on the console port: no power cycle' % self.ra_n)
+                return True
+            self.ra_cycles += 1
+            self.log('re-acquire %d: no iPhone %.0f s after host mode: power-cycling the port (%d)' % (
+                self.ra_n, now - self.ra_host_t, self.ra_cycles))
+            e.start_port('cycle', now)
+            self.ra_next_cycle = now + self.RA_CYCLE_BACKOFF[min(self.ra_cycles, len(self.RA_CYCLE_BACKOFF) - 1)]
+            if self.ra_cycles >= 2:
+                e.set_word('replug')
+            return True
         return False
 
     def supervise(self, now):
@@ -513,9 +704,10 @@ class Session(object):
         if st.get('state') == 'video' and not self.video:
             self.video = True
             self.video_t = now
-            self.log('first picture %.0f s after the start' % (now - self.t0))
-            self.times.mark('picture', now)
-            self.log_timing()
+            if 'picture' not in self.times.at:
+                self.log('first picture %.0f s after the start' % (now - self.t0))
+                self.times.mark('picture', now)
+                self.log_timing()
             e.say('video')
             e.set_word('live')
 
@@ -1005,6 +1197,8 @@ class Engine(object):
         self.ifconfig = os.environ.get('CP_IFCONFIG', 'ifconfig')
         self.no_view = os.environ.get('CP_NO_VIEW', '') == '1'
         self.q = queue.Queue()
+        self.wake = threading.Event()
+        self.keys_sock = None
         self.fg = False
         self.quitting = False
         self.word = None
@@ -1059,6 +1253,7 @@ class Engine(object):
             cmd = P.parse_app_line(line)
             if cmd is not None:
                 self.q.put(cmd)
+                self.wake.set()
 
     # -- set-up
     def load_config(self):
@@ -1103,6 +1298,11 @@ class Engine(object):
             env['X15_' + k] = str(v)
         if self.sim and 'X15_LINK_IFACE' not in env:
             env['X15_LINK_IFACE'] = '-'
+        # the boot prime's read of the MFi chip's certificate (cp_prime.py; root 0600, checked again by the
+        # receiver): no certificate read on the chip right after a plug-in
+        cert = os.path.join(os.path.dirname(self.run_dir), 'stage', 'chip_cert.der')
+        if os.path.exists(cert):
+            env['X15_CHIP_CERT'] = cert
         env['CP_WID'], env['CP_W'], env['CP_H'] = str(self.wid), str(self.w), str(self.h)
         env['PYTHONPATH'] = os.pathsep.join([d for d in SRC_DIRS if os.path.isdir(d)])
         self.env = env
@@ -1195,6 +1395,29 @@ class Engine(object):
                     return True
             except Exception:
                 continue
+        return False
+
+    def console_foreign(self):
+        """True when a USB device that is not Apple's (a stick, a reader; hubs do not count) is on the console
+        port 1-1 or behind a hub on it: the bad cable guard never power-cycles the port then."""
+        try:
+            names = os.listdir(self.usb_root)
+        except OSError:
+            return False
+        for n in names:
+            if ':' in n or not (n == '1-1' or n.startswith('1-1.')):
+                continue
+            d = os.path.join(self.usb_root, n)
+            try:
+                vid = open(os.path.join(d, 'idVendor')).read().strip().lower()
+            except Exception:
+                continue
+            try:
+                cls = open(os.path.join(d, 'bDeviceClass')).read().strip()
+            except Exception:
+                cls = ''
+            if vid != '05ac' and cls != '09':
+                return True
         return False
 
     # -- children
@@ -1321,6 +1544,8 @@ class Engine(object):
             self.quitting = True
         elif c in ('fg', 'bg'):
             self.fg = c == 'fg'
+            if not self.fg and self.cfg.get('JOG') == 'knob' and self.sess is not None and self.sess.step_name == 'run':
+                self.udp_key('N reset')
             self.log('ui %s (session %s, viewer %s)' % (c, self.sess.step_name if self.sess else 'none',
                                                          'alive' if self.viewer is not None and self.viewer.alive() else 'none'))
             # in memory first: the viewer drops its window and decoder at once (docs/34 section 4.3);
@@ -1355,7 +1580,7 @@ class Engine(object):
             if key == 'RIDE_OUT':
                 self.env['X15_RIDE_OUT'] = str(val)
             self.log('setting: %s=%d' % (key, val))
-        elif c in ('jog', 'media'):
+        elif c in ('jog', 'media', 'knob-btn', 'knob-tilt'):
             line = P.receiver_key_line(cmd)
             if line and self.sess is not None and self.sess.step_name == 'run':
                 self.udp_key(line)
@@ -1364,11 +1589,16 @@ class Engine(object):
         """One line to the receiver's key socket (x15_live.key_loop). Never raises."""
         import socket
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.sendto(line.encode('ascii'), ('127.0.0.1', PORT_KEYS))
-            s.close()
+            if self.keys_sock is None:
+                self.keys_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.keys_sock.sendto(line.encode('ascii'), ('127.0.0.1', PORT_KEYS))
         except Exception:
-            pass
+            try:
+                if self.keys_sock is not None:
+                    self.keys_sock.close()
+            except Exception:
+                pass
+            self.keys_sock = None
 
     def new_core(self):
         core = P.EngineCore(self.cfg['PLUG_SETTLE'], auto=self.cfg['AUTO_RECONNECT'] == 1,
@@ -1572,8 +1802,10 @@ class Engine(object):
     def run(self):
         self.load_config()
         self.setup_env()
-        self.log('engine start: pid %d, app %s, wid %s %dx%d, simulate %d' % (
-            os.getpid(), self.app_dir, self.wid, self.w, self.h, self.sim))
+        self.log('engine start: pid %d, app %s, wid %s %dx%d, simulate %d, from the %s, chip certificate %s' % (
+            os.getpid(), self.app_dir, self.wid, self.w, self.h, self.sim,
+            'boot RAM stage' if os.environ.get('CP_STAGED') == '1' else 'card',
+            'from the boot read' if 'X15_CHIP_CERT' in self.env else 'read at connect'))
         signal.signal(signal.SIGTERM, lambda s, f: self.q.put(('quit', 'SIGTERM')))
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -1604,6 +1836,7 @@ class Engine(object):
             if self.cfg['X25'] == 1:
                 self.x25 = X25(self)
         while True:
+            self.wake.clear()
             now = time.time()
             try:
                 while True:
@@ -1674,7 +1907,7 @@ class Engine(object):
                 self.set_word('connecting')
             elif self.sess is not None and self.sess.video:
                 self.set_word('live')
-            time.sleep(TICK)
+            self.wake.wait(TICK)
         self.set_word('closing')
         if read_pid(self.pidfile) == os.getpid():
             try:

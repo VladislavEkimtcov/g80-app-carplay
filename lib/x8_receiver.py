@@ -56,6 +56,8 @@ FEATURES = 0x0000006144440B80            # same value as the _airplay TXT '0x444
 DISPLAY_UUID = 'E0CB6FB0-0000-0000-0000-0000C0FFEE01'
 SCREEN_W, SCREEN_H = 1280, 720
 MAX_FPS = 60                    # /info displays[0].maxFPS; excursion 15 sets 30 (docs/13 section 20.5)
+KNOB_HID = False                # /info hidDevices: add knob (uid 3); set by x15_live when X15_JOG=knob
+PRIMARY_INPUT = 0               # /info displays[0].primaryInputDevice (0 legacy, 1 touch+knob, 3 knob)
 SCREEN_CAPTURE_MAX = 6 * 1024 * 1024
 AUDIO_SAVE_PACKETS = 40
 
@@ -310,6 +312,52 @@ def _mode(resource_id):
             'takeConstraint': 100, 'borrowConstraint': 100}
 
 
+# Rotary knob HID report descriptor (from steelbrain/carplay, MIT):
+# report is 4 bytes, no report ID: [buttons: select 0x01, home 0x02, back 0x04][X i8][Y i8][wheel i8 rel].
+# X/Y are absolute -127..127 (iOS ignores the middle 10% deadzone, so a nudge sends +-127 then 0);
+# Wheel is relative -127..127 (positive = clockwise, then 0).
+KNOB_DESCRIPTOR = bytearray([
+    0x05, 0x01,             # Usage Page (Generic Desktop)
+    0x09, 0x08,             # Usage (Multi-axis Controller)
+    0xA1, 0x01,             # Collection (Application)
+    0x05, 0x09,             #   Usage Page (Button)
+    0x09, 0x01,             #   Usage (Button 1) - Select
+    0x15, 0x00,             #   Logical Minimum (0)
+    0x25, 0x01,             #   Logical Maximum (1)
+    0x75, 0x01,             #   Report Size (1)
+    0x95, 0x01,             #   Report Count (1)
+    0x81, 0x02,             #   Input (Data, Variable, Absolute)
+    0x05, 0x0C,             #   Usage Page (Consumer)
+    0x0A, 0x23, 0x02,       #   Usage (AC Home)
+    0x0A, 0x24, 0x02,       #   Usage (AC Back)
+    0x95, 0x02,             #   Report Count (2)
+    0x81, 0x02,             #   Input (Data, Variable, Absolute)
+    0x75, 0x05,             #   Report Size (5)
+    0x95, 0x01,             #   Report Count (1)
+    0x81, 0x03,             #   Input (Constant) padding
+    0x05, 0x01,             #   Usage Page (Generic Desktop)
+    0x09, 0x30,             #   Usage (X)
+    0x09, 0x31,             #   Usage (Y)
+    0x15, 0x81,             #   Logical Minimum (-127)
+    0x25, 0x7F,             #   Logical Maximum (127)
+    0x75, 0x08,             #   Report Size (8)
+    0x95, 0x02,             #   Report Count (2)
+    0x81, 0x02,             #   Input (Data, Variable, Absolute)
+    0x09, 0x38,             #   Usage (Wheel)
+    0x95, 0x01,             #   Report Count (1)
+    0x81, 0x06,             #   Input (Data, Variable, Relative)
+    0xC0,                   # End Collection
+])
+
+
+def knob_report(select=False, home=False, back=False, x=0, y=0, wheel=0):
+    """4-byte knob HID input report matching KNOB_DESCRIPTOR."""
+    def clamp(v):
+        return max(-127, min(127, int(v)))
+    buttons = (1 if select else 0) | (2 if home else 0) | (4 if back else 0)
+    return bytearray([buttons, clamp(x) & 0xFF, clamp(y) & 0xFF, clamp(wheel) & 0xFF])
+
+
 def info_plist():
     touch = bytearray([0x05, 0x0D, 0x09, 0x04, 0xA1, 0x01, 0x05, 0x0D, 0x09, 0x22, 0xA1, 0x02,
                        0x05, 0x0D, 0x09, 0x33, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02,
@@ -326,18 +374,21 @@ def info_plist():
     def hid(uid, name, pid, desc):
         return {'uuid': '%X' % uid, 'name': name, 'displayUUID': DISPLAY_UUID, 'hidProductID': pid,
                 'hidVendorID': 0x05AC, 'hidCountryCode': 0, 'hidDescriptor': BP.Data(desc)}
+    devices = [hid(1, 'Touch Screen', 1, touch), hid(2, 'Media Buttons', 2, buttons)]
+    if KNOB_HID:
+        devices.append(hid(3, 'Knob', 3, KNOB_DESCRIPTOR))
     return {
         'audioFormats': [{'type': 100, 'audioInputFormats': 0x10, 'audioOutputFormats': 0x8010},
                          {'type': 101, 'audioInputFormats': 0x10, 'audioOutputFormats': 0x8000}],
         'audioLatencies': [{'inputLatencyMicros': 0, 'outputLatencyMicros': 0}],
         'deviceID': DEVICE_ID,
-        'displays': [{'uuid': DISPLAY_UUID, 'features': 0x0A, 'primaryInputDevice': 0, 'maxFPS': MAX_FPS,
+        'displays': [{'uuid': DISPLAY_UUID, 'features': 0x0A, 'primaryInputDevice': PRIMARY_INPUT, 'maxFPS': MAX_FPS,
                       'widthPixels': SCREEN_W, 'heightPixels': SCREEN_H, 'widthPhysical': 205,
                       # same 6.25 px/mm whatever the size asked (115 at 720, the car's own figure)
                       'heightPhysical': int(round(205.0 * SCREEN_H / SCREEN_W)), 'type': 110}],
         'features': FEATURES,
         'firmwareRevision': '1.0',
-        'hidDevices': [hid(1, 'Touch Screen', 1, touch), hid(2, 'Media Buttons', 2, buttons)],
+        'hidDevices': devices,
         'keepAliveLowPower': True,
         # Initial modes: the car may take the main screen (1) and main audio (2) at any time, nice
         # to have. Without this the phone tears the session down right after RECORD/modesChanged
@@ -706,7 +757,8 @@ class Receiver(object):
 
     def send_hid(self, uid, report):
         """HID input report to the phone (docs/30 section 6.1; carplayd events.rs send_hid_report):
-        touch uid 1 = [down][x LE16][y LE16], media buttons uid 2 = [array index] (0 = release)."""
+        touch uid 1 = [down][x LE16][y LE16], media buttons uid 2 = [array index] (0 = release),
+        knob uid 3 = [buttons][x i8][y i8][wheel i8 rel] (when KNOB_HID is enabled)."""
         return self.send_event({'type': 'hidSendReport', 'uuid': '%X' % uid,
                                 'hidReport': BP.Data(bytearray(report))}, quiet=True)
 
@@ -1057,6 +1109,35 @@ class Conn(object):
 
 
 # ------------------------------------------------------------------ car run
+def valid_certificate(data):
+    """The MFi chip's certificate as cp_prime.py saved it: one DER SEQUENCE (30 82 hi lo), whole, of a
+    plausible size. Returns the byte list or None."""
+    b = list(bytearray(data or b''))
+    if len(b) < 200 or len(b) > 4096 or b[0] != 0x30 or b[1] != 0x82:
+        return None
+    if 4 + ((b[2] << 8) | b[3]) != len(b):
+        return None
+    return b
+
+
+def cached_certificate(path):
+    """The boot read of the chip's certificate (root-only RAM file), or None: no file, not root's, not 0600
+    or not a whole certificate. Anything doubtful = read the chip as before."""
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+        if st.st_uid != os.getuid() or (st.st_mode & 0o077):
+            return None
+        f = open(path, 'rb')
+        try:
+            return valid_certificate(f.read(8192))
+        finally:
+            f.close()
+    except (IOError, OSError):
+        return None
+
+
 def run(outdir, seconds, ready_file, state_dir, factory=None):
     """factory(outdir, store, chip, cert, port) -> Receiver; excursion 14 passes its live receiver."""
     import x6_carplay as X6
@@ -1071,7 +1152,13 @@ def run(outdir, seconds, ready_file, state_dir, factory=None):
     chip = cert = None
     try:
         chip = A.Chip()
-        cert = chip.certificate()            # read once; the chip fails a quick second read
+        cert = cached_certificate(os.environ.get('X15_CHIP_CERT', ''))
+        if cert is not None:
+            # read at boot by cp_prime.py (no i2c read now, so no clash with the car's own iPod check on
+            # the chip right after a plug-in); the chip still signs every challenge itself
+            A.log('chip certificate: %d bytes from the boot read %s' % (len(cert), os.environ.get('X15_CHIP_CERT')))
+        else:
+            cert = chip.certificate()        # read once; the chip fails a quick second read
     except Exception as e:
         A.log('chip: %r' % (e,))
     open(ready_file, 'w').write('ok' if cert else 'nocert')

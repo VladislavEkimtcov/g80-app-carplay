@@ -68,10 +68,61 @@ def test_pure(tmp):
     check('options: the Documents copy wins', cfg['CARPLAY_ON_PLUG'] == 1)
     check('options: a bad value keeps the default, with a note',
           cfg['WARM_AT_BOOT'] == 0 and any(['WARM_AT_BOOT' in n for n in notes]), repr(notes))
-    check('options: no file at all = defaults', S.load_config(os.path.join(tmp, 'none'), '')['CARPLAY_ON_PLUG'] == 0)
+    check('options: no file at all = defaults (on since 1.3.0)',
+          S.load_config(os.path.join(tmp, 'none'), '')['CARPLAY_ON_PLUG'] == 1)
     shipped = open(os.path.join(HERE, 'config.txt')).read()
     cfg = S.P.parse_config(shipped)
-    check('options: the shipped config.txt has both, off', cfg['CARPLAY_ON_PLUG'] == 0 and cfg['WARM_AT_BOOT'] == 0)
+    check('options: the shipped config.txt has both, on', cfg['CARPLAY_ON_PLUG'] == 1 and cfg['WARM_AT_BOOT'] == 1
+          and cfg['RIDE_OUT'] == 1)
+
+    # the car's power state (MICOM AskSysLastStatus: byte 2 bit 0 ACC, byte 1 bit 1 IGN)
+    check('power: the car reply 03 23 0b = on', S.parse_last_status([0x03, 0x23, 0x0b]) == 'on')
+    check('power: ACC alone = on', S.parse_last_status([0, 0, 0x01]) == 'on')
+    check('power: IGN alone = on', S.parse_last_status([0, 0x02, 0]) == 'on')
+    check('power: neither = off (booted on the battery)', S.parse_last_status([0, 0x20, 0x08]) == 'off')
+    check('power: short reply = none', S.parse_last_status([1]) is None and S.parse_last_status(None) is None)
+    pf = os.path.join(tmp, 'power')
+    lg = S.SvcLog('')
+    old = os.environ.get('CP_POWER_FILE')
+    os.environ['CP_POWER_FILE'] = pf
+    try:
+        g = S.PowerGate(lg)
+        write(pf, 'off\n')
+        check('power gate: off', g.tick(0.0) == 'off' and not g.on() and g.changed == ('unknown', 'off'))
+        write(pf, 'on\n')
+        check('power gate: polled again only after 5 s while off', g.tick(1.0) == 'off')
+        check('power gate: on', g.tick(6.0) == 'on' and g.on() and g.changed == ('off', 'on'))
+        write(pf, '??\n')
+        check('power gate: no answer = unknown, treated as on', g.tick(20.0) == 'unknown' and g.on())
+        check('power gate: logged', any(['car off' in l for l in lg.pending]) and
+              any(['unknown' in l for l in lg.pending]), repr(lg.pending))
+    finally:
+        if old is None:
+            del os.environ['CP_POWER_FILE']
+        else:
+            os.environ['CP_POWER_FILE'] = old
+    env_bus = os.environ.pop('DBUS_SESSION_BUS_ADDRESS', None)
+    try:
+        g = S.PowerGate(S.SvcLog(''))
+        check('power gate: no session bus address = unknown, no bus started', g.tick(0.0) == 'unknown'
+              and 'no session bus' in g.why)
+    finally:
+        if env_bus is not None:
+            os.environ['DBUS_SESSION_BUS_ADDRESS'] = env_bus
+
+    # a USB stick on the console port cancels the port prime
+    su = os.path.join(tmp, 'usb_storage')
+    write(os.path.join(su, '1-1', 'idVendor'), '0781\n')
+    write(os.path.join(su, '1-1:1.0', 'bInterfaceClass'), '08\n')
+    check('storage: a stick on 1-1', S.storage_on_port(su))
+    shutil.rmtree(su)
+    write(os.path.join(su, '1-1', 'bDeviceClass'), '09\n')
+    write(os.path.join(su, '1-1.2:1.0', 'bInterfaceClass'), '08\n')
+    check('storage: a stick behind a hub on 1-1', S.storage_on_port(su))
+    shutil.rmtree(su)
+    write(os.path.join(su, '1-1:1.0', 'bInterfaceClass'), '01\n')    # the iPhone's audio interface
+    write(os.path.join(su, '2-1:1.0', 'bInterfaceClass'), '08\n')    # a stick on the rear port
+    check('storage: none on the console port', not S.storage_on_port(su))
 
     usb = os.path.join(tmp, 'usb')
     os.makedirs(usb)
@@ -123,6 +174,19 @@ def test_pure(tmp):
 
 
 # ------------------------------------------------------------------ 2. the real service, we are the launcher
+FAKE_PRIME = r'''
+import os, sys, time
+base = os.environ['CP_PRIME_BASE']
+st = os.path.join(base, 'stage')
+if not os.path.isdir(st):
+    os.makedirs(st)
+open(os.path.join(base, 'prime_args'), 'a').write(' '.join(sys.argv[1:]) + '\n')
+time.sleep(0.3)
+port = 'cancelled' if '--no-port' in sys.argv else 'ready'
+open(os.path.join(st, 'prime.txt'), 'w').write('state=done\nport=%s\nchip_cert=1000 bytes\n' % port)
+'''
+
+
 class Launcher(object):
     def __init__(self, tmp, cfg_text, run=1, docs_cfg=None, env_extra=None):
         self.tmp = tmp
@@ -144,6 +208,9 @@ class Launcher(object):
         env.update({'G80_APP_DIR': self.app, 'G80_DATA_DIR': self.data, 'G80_SERVICE': '1',
                     'G80_SERVICE_RUN': str(run), 'CP_PYTHON': PY, 'CP_USB_ROOT': self.usb,
                     'CP_ENGINE_PID': os.path.join(tmp, 'engine.pid'), 'CP_SVC_POLL': '0.1', 'CP_SVC_QUIET': '1'})
+        fake_prime = os.path.join(tmp, 'fake_prime.py')
+        write(fake_prime, FAKE_PRIME)
+        env.update({'CP_PRIME_CMD': '%s %s' % (PY, fake_prime), 'CP_PRIME_BASE': os.path.join(tmp, 'base')})
         env.update(env_extra or {})
         fd = b.fileno()
 
@@ -219,6 +286,10 @@ class Launcher(object):
             return ''
 
 
+def warm_dir_b(t):
+    return os.path.join(t, 'warm')
+
+
 def test_live(base):
     # both options 0: nothing at all, exit 0 (the launcher does not restart an exit 0)
     t = tempfile.mkdtemp(dir=base)
@@ -246,7 +317,7 @@ def test_live(base):
           'while not quit[0] and not os.path.exists(os.path.join(d, "release")): time.sleep(0.05)\n'
           'why = "released" if os.path.exists(os.path.join(d, "release")) else "stopped"\n'
           'open(st, "w").write("state=%s\\npid=%d\\nreason=test\\n" % (why, os.getpid()))\n')
-    L = Launcher(t, 'WARM_AT_BOOT=1\n',
+    L = Launcher(t, 'WARM_AT_BOOT=1\nCARPLAY_ON_PLUG=0\n',
                  env_extra={'CP_WARM_DIR': warm_dir, 'CP_WARM_CMD': '%s %s' % (PY, fake_warm)})
     L.serve({}, S.FLUSH_GAP_S + 0.8)
     check('warm: service stayed alive with WARM_AT_BOOT=1', L.p.poll() is None)
@@ -344,8 +415,8 @@ def test_live(base):
 
     # CARPLAY_ON_PLUG=1 (from the Documents copy): plug-in = open; busy logged, not looped; quit = exit 0
     t = tempfile.mkdtemp(dir=base)
-    L = Launcher(t, 'CARPLAY_ON_PLUG=0\n', docs_cfg='CARPLAY_ON_PLUG=1\n')
-    L.serve({}, 1.0)
+    L = Launcher(t, 'CARPLAY_ON_PLUG=0\nWARM_AT_BOOT=0\n', docs_cfg='CARPLAY_ON_PLUG=1\nWARM_AT_BOOT=0\n')
+    L.serve({}, 3.0)                       # a loaded host: the service's Python start can take over 1 s
     check('plug: nothing asked without a phone', 'open' not in L.got, repr(L.got))
     check('plug: the start was logged inside rw ... ro', L.got[:2] == ['rw', 'ro'] and
           'watching the console port 1-1' in L.log(), repr(L.got))
@@ -392,11 +463,51 @@ def test_live(base):
     check('quit: logged', 'service end (quit)' in L.log(), L.log()[-300:])
     L.done()
 
+    # the battery guard: car off (the unit booted on the battery) = no prime, no warm, no open; car on =
+    # the prime (once), the warm-up and the iPhone already there opens CarPlay; car off again = released
+    t = tempfile.mkdtemp(dir=base)
+    os.makedirs(os.path.join(t, 'usb'))
+    plug(os.path.join(t, 'usb'), '1-1')
+    pf = os.path.join(t, 'power')
+    write(pf, 'off\n')
+    L = Launcher(t, '', env_extra={'CP_POWER_FILE': pf, 'CP_WARM_DIR': warm_dir_b(t),
+                                   'CP_WARM_CMD': '%s %s' % (PY, fake_warm)})
+    L.serve({'open': 'ok opened'}, S.FLUSH_GAP_S + 1.0)
+    check('battery: car off = no open', 'open' not in L.got, repr(L.got))
+    check('battery: car off = no prime', not os.path.exists(os.path.join(t, 'base', 'prime_args')))
+    check('battery: car off = no warm-up', 'boot warm started' not in L.log(), L.log())
+    write(pf, 'on\n')
+    L.serve({'open': 'ok opened'}, S.POWER_POLL_OFF_S + S.FLUSH_GAP_S + 3.0)
+    check('battery: car on = the iPhone already there opens CarPlay once', L.got.count('open') == 1, repr(L.got))
+    check('battery: car on = the prime ran once', open(os.path.join(t, 'base', 'prime_args')).read().count('g80carplay-prime') == 1)
+    check('battery: car on = warm-up', 'boot warm started' in L.log() and 'boot prime ended' in L.log(), L.log())
+    write(pf, 'off\n')
+    L.serve({'open': 'ok opened'}, S.POWER_POLL_ON_S + S.FLUSH_GAP_S + 1.0)
+    check('battery: car off again = the warm decoder released', 'boot warm stopped (disabled)' in L.log()
+          and 'car off: boot warm released' in L.log(), L.log())
+    L.send('quit')
+    check('battery: quit = exit 0', L.wait_exit(10) == 0)
+    L.done()
+
+    # a USB stick on the console port at boot: the prime runs without its port part
+    t = tempfile.mkdtemp(dir=base)
+    os.makedirs(os.path.join(t, 'usb'))
+    write(os.path.join(t, 'usb', '1-1', 'idVendor'), '0781\n')
+    write(os.path.join(t, 'usb', '1-1:1.0', 'bInterfaceClass'), '08\n')
+    L = Launcher(t, '', env_extra={'CP_WARM_DIR': warm_dir_b(t), 'CP_WARM_CMD': '%s %s' % (PY, fake_warm)})
+    L.serve({'open': 'ok opened'}, S.FLUSH_GAP_S + 1.5)
+    check('stick: prime with --no-port', '--no-port' in open(os.path.join(t, 'base', 'prime_args')).read())
+    check('stick: logged', 'USB storage device is on the console port' in L.log(), L.log())
+    check('stick: no open', 'open' not in L.got, repr(L.got))
+    L.send('quit')
+    check('stick: quit = exit 0', L.wait_exit(10) == 0)
+    L.done()
+
     # a restarted service (run 2) with the phone already there opens nothing; launcher gone = exit 0
     t = tempfile.mkdtemp(dir=base)
     os.makedirs(os.path.join(t, 'usb'))
     plug(os.path.join(t, 'usb'), '1-1')
-    L = Launcher(t, 'CARPLAY_ON_PLUG=1\n', run=2)
+    L = Launcher(t, 'CARPLAY_ON_PLUG=1\nWARM_AT_BOOT=0\n', run=2)
     L.serve({'open': 'ok opened'}, S.FLUSH_GAP_S + 1.5)   # the note is written with the next batch
     check('restart: phone already there = no open', 'open' not in L.got, repr(L.got))
     check('restart: noted', 'already on the console port at a service restart' in L.log(), L.log())
@@ -411,7 +522,7 @@ def test_live(base):
     t = tempfile.mkdtemp(dir=base)
     os.makedirs(os.path.join(t, 'usb'))
     plug(os.path.join(t, 'usb'), '1-1')
-    L = Launcher(t, 'CARPLAY_ON_PLUG=1\n', run=1)
+    L = Launcher(t, 'CARPLAY_ON_PLUG=1\nWARM_AT_BOOT=0\n', run=1)
     L.serve({'open': 'ok opened'}, 1.5)
     check('boot: phone already there = one open', L.got.count('open') == 1, repr(L.got))
     L.send('quit')

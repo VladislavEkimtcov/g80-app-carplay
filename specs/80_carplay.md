@@ -144,22 +144,53 @@ Children's stdout go to `/dev/null` (nothing may fill the 20 MB `/tmp`, docs/34 
 `LOG_SECS` of each session are logged in RAM and copied to `Documents/carplay/reports/cp_<stamp>/` (last 3).
 Nothing is written to the unit's flash.
 
+### 4.5 The bad cable guard (`RIDE_OUT=1`; 1.3.0, owner 2026-12-21: "WAY more persistent, do not give up the port at all, focus on re-establishing the connection")
+
+A link failure after the first role switch of a session never ends the session. The failures:
+`link-lost`, `phone-silent`, `receiver-died`, `roleswitch-ended`, `no-certificate`. `Session.ride_takeover`
+removes the exit request, and `Session.ride` reconnects. The viewer and its warm decoder are kept
+throughout, so the picture comes back with no pre-warm.
+
+1. **CarPlay mode** (`RIDE_OUT_SECS`, 20 s): the role switch keeps the port in device mode. A fresh receiver
+   waits for the iPhone's next connection. It is restarted (3 s apart: the chip fails a quick second
+   certificate read) whenever it ends. The number of drops per session has no limit (the old cap was 5).
+   Car 2026-12-16: after a short drop the phone set up the gadget again by itself 13 s later.
+2. **Re-acquire**: if the picture is not back by then, the receiver is stopped and `ncm0` taken down.
+   The switch back to host mode follows, with the usual quiet gate. This switch is only there to find the
+   iPhone again. When the phone is on the bus for `PLUG_SETTLE` s (the car's own iPod check first), the
+   receiver and the role switch start again at once (`receiver` step, `ride_phase` `ra_go`).
+   If the quiet gate leaves the port in device mode (a busy line), the phone is probably still talking
+   to the gadget. The engine then gives it another CarPlay-mode window first. Re-acquires that bring no
+   picture are spaced out: the first look comes after 3 + 5 × failures s, at most 30 s.
+3. **The iPhone stays away in host mode**: it can stay a USB host after a lost link (docs/47 §2). The
+   engine then power-cycles the port (`roleswitch.py cycle`, the UCS switch; car-proven in Excursion 19:
+   phone back 2.9 s). It does so 10, 30, 60 and 120 s after host mode, then every 5 min. From the second
+   cycle the screen says "Plug in the iPhone again". **Never** while another USB device that is not a hub
+   is on the console port: a stick is never power-cycled.
+
+It ends only the owner's way: Stop CarPlay, the app closed, ACC off (the launcher's power-off close), or
+the iPhone's own CarPlay stop (`phone-teardown`). A teardown with no role switch running and the port in
+device mode hands the port back after the session (`port_device_t`, as docs/47). The cost: while it
+waits in CarPlay mode (step 1), a USB stick on the console port is not seen. Stop CarPlay frees the port
+at once. `RIDE_OUT=0`: the old way, where a drop ends the session (and `AUTO_RECONNECT` applies).
+carplay.log lines: `ride out n (<why>)`, `re-acquire n: ...`, `picture back x s after the link was lost`.
+
 ## 5. Keys and screen (owner's key rules of 2026-11-28, translated)
 
 | Key | Card | App |
 |---|---|---|
-| HOME, MAP, climate / app keys, volume, mode, steering wheel | evdev listen / pass-through tricks | UISM's own: Apps goes to the background, the app gets `bg`, the picture stops, the phone stays connected |
-| BACK (press) | minimize | `back-handled` and **`park`** at once: CarPlay hides behind the grid, phone stays connected; the tile (state line "Live - tap to show") brings it back. A held BACK does nothing more (the `long` status never came from UISM on the car; removed 2026-12-12) |
+| HOME, MAP, climate / app keys, volume, mode, steering wheel | evdev listen / pass-through tricks | UISM's own: Apps goes to the background, the app gets `bg` (and `N reset` releases any held knob state), the picture stops, the phone stays connected |
+| BACK (press / release) | minimize | with `JOG=knob` (default): `back-handled` and CarPlay **`AC Back`** (`N back 1`/`0` on knob HID uuid `3`); never parks. With `JOG=none` or `swipe`: `back-handled` and `park` (fallback). A held BACK does nothing more (the `long` status never came from UISM on the car; removed 2026-12-12) |
 | MENU | swallowed | the launcher's app menu (spec 30 §5.2, launcher 1.7.0 `menu_items`; CarPlay never sees the key): **Back to CarPlay** / **Minimize** (= park) / **Clear navi arrow** (`menu hud-clear` → engine `hud-clear` → receiver key line `H clear`, docs/43 §4.1k; then back to CarPlay) / **Bad cable guard: On/Off** (`menu ride-out`, toggles `RIDE_OUT`, stays in menu) / **Auto-start on plug: On/Off** (`menu on-plug`, toggles `CARPLAY_ON_PLUG`, stays in menu) / **Prewarm at boot: On/Off** (`menu warm-boot`, toggles `WARM_AT_BOOT`, stays in menu) / **Stop CarPlay** (the launcher's `quit`: session torn down, app exits). Toggles write `Documents/carplay/config.txt` atomically and push live `menu-label` updates plus `set <KEY> <0|1>` to the engine; `"menu_item"` stays in `app.json` for older launchers |
-| jog spin | grabbed while the picture shows | to the phone (`J n`; a swipe with `JOG=swipe`, else counted; no CarPlay knob yet) |
+| jog / tune spin | grabbed while the picture shows | to the phone (`J n`; `JOG=knob` sends wheel delta + rest on uuid `3`, `JOG=swipe` sends a swipe, `JOG=none` counts only) |
 | SEEK +/- | media keys | `K next/prev` (UISM did not deliver them to app 25 in M0; kept for when it does) |
-| push, tilts | swallowed | swallowed (only app 25 gets them while in front) |
+| push / tunepush, tilts (incl. diagonals) | swallowed | with `JOG=knob` (default): `push`/`tunepush` → knob Select (`N select 1`/`0`), tilts → 4-way nudge (`T x y`, `±127` for 80 ms then rest, matching Durak's diagonal mapping). With `JOG=none`/`swipe`: swallowed |
 
 Fullscreen: no launcher header while CarPlay shows (an older launcher's header BACK = a BACK press + release).
 Screen (`cp_proto.SCREEN`, ≤ 8 words a line): Plug in your iPhone / Connecting / CarPlay is on / CarPlay ended
-(+ **Start CarPlay** button) / CarPlay is not available (+ reason) / Closing CarPlay; footer "BACK hides
-CarPlay. MENU to stop it." Tile state lines: Plug in iPhone, Connecting, Live, Live - tap to show, Ended,
-Not available.
+(+ **Start CarPlay** button) / CarPlay is not available (+ reason) / Closing CarPlay; footer "MENU for CarPlay
+options. HOME minimizes." (or "BACK hides CarPlay. MENU to stop it." with `JOG=none`/`swipe`). Tile state
+lines: Plug in iPhone, Connecting, Live, Live - tap to show, Ended, Not available.
 
 **Auto-jump (gopro.md D-open default):** a session that starts while CarPlay is out of sight sends `want-fg`
 on its first picture (launcher: unpark + shell event 136), unless the owner hid CarPlay after that session
@@ -193,11 +224,10 @@ to `Documents/carplay/unit/` (temporary diagnostics).
 ## 6. Configuration
 
 `data/config.txt`, overridden by `Documents/carplay/config.txt` (whitelist, `cp_proto.CONFIG`; never
-executed): PREWARM, PREWARM_SECS, PREWARM_PICS, PREWARM_SETTLE, OVERLAP, PLUG_SETTLE, DECODER, VIDEO_MAP, PHONE_H, JOG, JOG_AXIS, LINK_GRACE,
+executed): PREWARM, PREWARM_SECS, PREWARM_PICS, PREWARM_SETTLE, OVERLAP, PLUG_SETTLE, DECODER, VIDEO_MAP, PHONE_H, JOG (`knob` default: 3rd HID device uuid `3` with `primaryInputDevice=1`, Multi-axis Controller descriptor from `steelbrain/carplay` MIT, `BACK` → `AC Back`, spin/push/tilts → knob; `swipe` / `none`: exact 2-device `/info` rollback, `BACK` parks), JOG_AXIS, LINK_GRACE,
 PHONE_SILENT_WARN, PHONE_SILENT_EXIT, NATIVE, NATIVE_QUEUE, NATIVE_AUD, MAX_FPS, AUTO_FG, REPORT, LOG_SECS, SIMULATE, HUD,
-RIDE_OUT, RIDE_OUT_SECS (ride out a bad cable: after a lost link the port, the receiver's place and the warm
-decoder are kept for RIDE_OUT_SECS while a fresh receiver waits for the iPhone; default on, 20 s; docs/47 §9),
-CARPLAY_ON_PLUG, WARM_AT_BOOT (read by the service, §10),
+RIDE_OUT, RIDE_OUT_SECS (the bad cable guard, §4.5; default on, 20 s),
+CARPLAY_ON_PLUG, WARM_AT_BOOT (read by the service, §10; both default on since 1.3.0),
 HUD_METRIC (HUD=1: the receiver subscribes to the phone's route guidance and relays the turn arrow to the
 HUD/cluster over can0, docs/43; default 1 since 2026-12-11, the car's HUD drew the relay's frames, docs/43 §4.1i; `data/hud_profile.txt`, a
 `Documents/carplay/hud_profile.txt` copy wins).
@@ -220,6 +250,15 @@ bus (plug-in → live → bg/fg reach the viewer → jog and seek reach the rece
 ended → idle; stdin EOF mid-session; the excursion 15 card running = refused, then Start); the real adapter on
 an fd-3 socketpair driving the real engine (hello 1280x720, ready, titles, BACK → back-handled + park, want-fg
 after a hidden plug-in, `quit` (Stop CarPlay) → teardown → exit 0). Launcher: `apps/launcher/test.sh fullscreen`. Launcher: `apps/launcher/test.sh park` (6 cases, spec 30 §5.1).
+1.3.0: `test_engine_ride_out` (the bad cable guard: CarPlay-mode window, re-acquire with a second role switch,
+port power cycles with backoff and none with a stick on the port, `phone-silent` ridden out, the owner's
+TEARDOWN never ridden out), `test_prime` (the boot prime through `cp_root.sh`, the certificate cache, the
+engine from the RAM stage, a changed card = from the card), `test_cp_service.py` (power gate, stick, prime
+once). Emulator: `service_emulator_e2e.sh` (a running instance with the launcher and this app on the card in
+`/navi`): the defaults, MICOM's power state over D-Bus, the prime through the real sudoers route on Python
+2.6, the parked decoder, car off → released and no warm-up, car on → warm-up again, a USB stick on 1-1 →
+`--no-port` while the car still mounts it (2026-12-21: 18/18). The ride-out needs the car (no gadget link
+in QEMU).
 
 ## 9. Open (before the car)
 
@@ -243,6 +282,9 @@ after a hidden plug-in, `quit` (Stop CarPlay) → teardown → exit 0). Launcher
    CarPlay service opens CarPlay on a plug-in when `CARPLAY_ON_PLUG=1` (§10).
 
 ## 10. The CarPlay service: CARPLAY_ON_PLUG, WARM_AT_BOOT (launcher 1.6.0, 2026-12-16)
+
+**1.3.0 (2026-12-21): both are on by default, behind the battery guard (§10.2), and the boot warm-up
+includes the boot prime (§10.3).**
 
 `app.json` declares `"service": {"exec": "bin/carplay-service"}` (spec 30 §10). The launcher starts it about
 1 s after its own `ready` at boot (and when the card is put in), as meego, cwd `/`, fd 3 = `g80svc/1`, no
@@ -298,3 +340,53 @@ Log: `Documents/carplay/service.log` (64 KB, then `service.log.1`; ≤ 128 KB). 
 and written in batches at most every 5 s, each inside an `rw` … `ro` window from the launcher (the card stays
 read-only otherwise); a refused `rw` keeps them for the next try (60 s later). The launcher's own record
 (starts, exits, the stderr tail of a crash, the service's open requests) is in `launcher.log`.
+
+### 10.2 The battery guard (1.3.0)
+
+The unit also boots on the 12 V battery with the car off, for example when a door opens, and runs for a
+while. The owner, 2026-12-21: a car used as a storage shed must not go flat. The service asks MICOM
+whether the car is on: `com.lge.car.micom` `/SysInfo` `LgeDBus_AskSysLastStatus` on the session bus, as
+AppSettings and the shell do. "On" = byte 2 bit 0 (ACC) or byte 1 bit 1 (IGN); see docs/36 §1.2 (car
+reply `03 23 0b`). It asks every 10 s while the car is on and every 5 s while it is off. The address
+comes from `DBUS_SESSION_BUS_ADDRESS`, inherited from UISM through the shell and the launcher. Without it
+the service never connects, so libdbus never autolaunches a bus of its own.
+
+* **Car off:** no prime, no warm-up, and no auto-start for an iPhone. A warm decoder that is already
+  parked is released (`boot warm stopped (disabled)`).
+* **Car on again:** the warm-up and the prime run. An iPhone that is already plugged in counts as a
+  plug-in.
+* **No answer** (`unknown`): treated as on, and logged once. The warm-up is a few seconds of work, and
+  power-off is MICOM's own decision (`LgeDBus_EventRequestSleep` / `SetSleepConfirm` are UISM's); nothing
+  in the app takes part in it.
+
+The engine itself is closed at ACC off by the launcher (`ev 801/3211`).
+
+### 10.3 The boot prime ("USB possession", 1.3.0)
+
+Once per boot, with the car on and `WARM_AT_BOOT=1`, the service runs
+`cp_root.sh g80carplay-prime <app> [--no-port]` through the same sudoers route as the engine (§4.1). It
+runs only when no card update is running and no engine is running. While it runs (≤ 20 s, a hard alarm in
+`cp_prime.py`), the service asks for no `open`. A CarPlay start in that time waits for the prime to finish
+(`cp_app.prime_running`) instead of racing it for `/tmp/AppUpgrade`. The prime has two parts:
+
+* **RAM stage** (always): `lib/` and `data/` are copied to `/tmp/g80carplay/stage` with their mtimes, and
+  the Python is compiled there once. Every later engine start copies from the stage, which is faster and
+  reads nothing from the card, but only when the card's `ls -ln lib data` still matches `stage/stamp`.
+  Otherwise the engine copies from the card as before. carplay.log: `engine start ... from the boot RAM
+  stage`. The native helpers are checked there, and linked with the unit's gcc if the Mac link does not
+  run.
+* **Port** (skipped with `--no-port`: the service saw a USB mass-storage device, class 08, on the console
+  port 1-1, or behind a hub on it; the port then stays the car's for music or a recovery stick). The prime
+  checks that `/dev/mfd-iap2` exists and that the role-switch netlink socket can be made (made and closed;
+  nothing is sent). It reads `otg_mode`, only to report it. It reads the MFi chip's certificate once into
+  `stage/chip_cert.der` (root, 0600). The engine passes that file to the receiver as `X15_CHIP_CERT`. The
+  receiver checks it again (root's, 0600, one whole DER SEQUENCE) and then reads no certificate on the
+  chip at connect time. That is exactly when the car's own iPod check may be using the chip (docs/38 §5
+  risk 2). The chip still signs every challenge itself.
+  The chip is not read when an Apple device is already on the bus. A bad read is never saved. A second
+  prime in the same boot keeps the first read.
+
+The prime never switches the port and never talks to a phone. It writes nothing to the card or the flash.
+Its status is in `stage/prime.txt`, and its result line goes to `service.log`
+(`boot prime ended (...): state=done port=ready chip_cert=... native_lib=...`).
+

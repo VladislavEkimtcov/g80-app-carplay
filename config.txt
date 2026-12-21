@@ -20,8 +20,10 @@ VIDEO_MAP=scale
 # picture height asked of the iPhone (1280 wide): 0 = the app window's height in whole 16-px blocks
 # (fullscreen 1280x720 -> 720, shown 1:1; under the launcher's header 1280x627 -> 624)
 PHONE_H=0
-# jog rotation as a swipe on the phone: none or swipe; swipe direction v or h
-JOG=none
+# jog dial: knob (native CarPlay knob HID; BACK goes to CarPlay, MENU/HOME manage CarPlay),
+# swipe (fake touch swipe, BACK minimizes), or none (exact 2-device /info rollback, BACK minimizes).
+# swipe direction: v or h
+JOG=knob
 JOG_AXIS=v
 # seconds without the USB link before the session ends; the phone's silence warning / end
 LINK_GRACE=6
@@ -48,9 +50,11 @@ PARK=1
 # HUD_METRIC: units when the phone gives a distance without its own text (1 = m/km, 0 = ft/mi)
 HUD=1
 HUD_METRIC=0
-# ride out a bad cable: after a lost link, keep CarPlay ready (port, receiver, warm video chip) for
-# RIDE_OUT_SECS seconds; when the iPhone comes back the picture returns in seconds, else the port goes back
-# to the car's iPod mode as before. A USB stick plugged in during those seconds waits until they are over.
+# bad cable guard: a lost link never ends CarPlay. The port stays in CarPlay mode (receiver, warm video chip)
+# for RIDE_OUT_SECS seconds; if the iPhone is not back by then, the port goes to host mode only to find the
+# iPhone again and switch it straight back (the port is power-cycled while the iPhone stays away: after 10,
+# 30, 60, 120 s, then every 5 min, never while another USB device is on the port). It ends only by Stop
+# CarPlay, the app closing, ACC off, or the iPhone's own CarPlay stop. RIDE_OUT=0: the old way (one drop ends).
 RIDE_OUT=1
 RIDE_OUT_SECS=20
 # the CarPlay service (runs from boot while the card is in):
@@ -58,5 +62,5 @@ RIDE_OUT_SECS=20
 #   car's iPod / USB music source)
 # WARM_AT_BOOT=1 prewarms the video decoder out of sight in the rear-display half (y = 720) at boot and
 #   keeps it parked there until CarPlay starts (or reverse camera opens) so CarPlay gets going faster
-CARPLAY_ON_PLUG=0
-WARM_AT_BOOT=0
+CARPLAY_ON_PLUG=1
+WARM_AT_BOOT=1

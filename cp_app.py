@@ -9,10 +9,12 @@ needs root for the USB role switch and the MFi chip: through the factory sudoers
 10 item 7 (sudo -n /bin/cp cp_root.sh /tmp/AppUpgrade; sudo -n /tmp/AppUpgrade ...). The engine talks
 to this process over its stdin/stdout; it outlives us only to tear the session down safely.
 
-Keys (cp_proto.key_action): BACK hides CarPlay behind the Apps grid ("park": the phone stays connected,
-the tile brings it back); jog and seek go to the phone. CarPlay is fullscreen (app.json): MENU opens the
-launcher's menu (Back to CarPlay / Minimize / Stop CarPlay; Stop = the launcher's quit, the iPhone is let
-go). BACK held does nothing more than BACK (it never arrived from UISM on the car). HOME, MAP, the app keys, volume and the steering wheel stay with the car (UISM).
+Keys (cp_proto.key_action): with JOG=knob (default), CarPlay takes over the jog dial (rotation, push,
+tilts) and BACK (AC Back on the phone); MENU opens the launcher's menu (Back to CarPlay / Minimize / Stop
+CarPlay; Stop = the launcher's quit, the iPhone is let go) and HOME sends CarPlay to the background while
+keeping the phone connected. With JOG=none or swipe, BACK hides CarPlay behind the Apps grid ("park").
+BACK held does nothing more than BACK (it never arrived from UISM on the car). MAP, the app keys, volume
+and the steering wheel stay with the car (UISM).
 Without a launcher that knows "park" (older than 1.2.0) BACK only answers back-handled: HOME still works.
 
 Test hooks: CP_ENGINE_CMD (the engine command, instead of the sudo route), G80_HEADLESS (no screen).
@@ -70,18 +72,31 @@ class Lines(object):
         return out
 
 
-def update_running():
-    """True while a card update (UISM's /tmp/AppUpgrade) runs: never overwrite it then."""
+def _cmdlines():
     try:
         pids = [p for p in os.listdir('/proc') if p.isdigit()]
     except OSError:
-        return False
+        return
     for p in pids:
         try:
-            cmd = open('/proc/%s/cmdline' % p, 'rb').read().split(b'\0')
+            yield open('/proc/%s/cmdline' % p, 'rb').read().split(b'\0')
         except Exception:
             continue
-        if any([c.endswith(b'AppUpgrade') for c in cmd[:3]]):
+
+
+def update_running():
+    """True while a card update (UISM's /tmp/AppUpgrade) runs: never overwrite it then. Our own uses of
+    the route (the engine, the boot prime: 'g80carplay...' arguments) are not an update."""
+    for cmd in _cmdlines():
+        if any([c.endswith(b'AppUpgrade') for c in cmd[:3]]) and not any([c.startswith(b'g80carplay') for c in cmd]):
+            return True
+    return False
+
+
+def prime_running():
+    """True while the service's boot prime (cp_root.sh g80carplay-prime, then cp_prime.py) runs."""
+    for cmd in _cmdlines():
+        if b'g80carplay-prime' in cmd or any([c.endswith(b'cp_prime.py') for c in cmd[:3]]):
             return True
     return False
 
@@ -125,11 +140,12 @@ class Screen(object):
     window (the picture) is created later in the same parent and so lies above this one."""
     BTN_W, BTN_H = 420, 110
 
-    def __init__(self, wid, w, h, on_button):
+    def __init__(self, wid, w, h, on_button, footer='MENU for CarPlay options. HOME minimizes.'):
         import gtk
         self.gtk = gtk
         self.w, self.h = w, h
         self.on_button = on_button
+        self.footer = footer
         self.content = ('Starting', '', None)
         win = gtk.Window(gtk.WINDOW_POPUP)
         win.set_default_size(w, h)
@@ -189,7 +205,7 @@ class Screen(object):
             ext = cr.text_extents(button)
             cr.move_to(x + (w - ext[2]) / 2.0 - ext[0], y + h / 2.0 + 13)
             cr.show_text(button)
-        centre('BACK hides CarPlay. MENU to stop it.', self.h - 25, 24, (0.62, 0.70, 0.78), False)
+        centre(self.footer, self.h - 25, 24, (0.62, 0.70, 0.78), False)
         return True
 
     def release(self, widget, event):
@@ -238,6 +254,8 @@ class App(object):
         self.eng = None
         self.eng_lines = None
         self.eng_starts = 0
+        self.eng_wait_look = 0.0
+        self.eng_wait_until = None       # a boot prime is using the root route: start the engine after it
         self.word, self.text = 'starting', ''
         self.in_front = True             # the launcher maps us in front after ready
         self.parked = False
@@ -273,6 +291,16 @@ class App(object):
 
     # -- the engine
     def start_engine(self):
+        if not os.environ.get('CP_ENGINE_CMD') and prime_running():
+            # the service's boot prime uses the same /tmp/AppUpgrade route (<= 20 s): start right after it,
+            # never alongside (the loop keeps answering the launcher meanwhile)
+            now = time.time()
+            if self.eng_wait_until is None:
+                self.eng_wait_until = now + 25
+                self.log('engine start waits for the boot prime')
+            if now < self.eng_wait_until:
+                return
+        self.eng_wait_until = None
         args = ['g80carplay', self.app_dir, self.data_dir, str(self.wid), str(self.w), str(self.h)]
         cmd, why = engine_command(self.app_dir, args)
         if cmd is None:
@@ -343,7 +371,9 @@ class App(object):
             self.w, self.h = m[2], m[3]
             if not os.environ.get('G80_HEADLESS'):
                 try:
-                    self.screen = Screen(self.wid, self.w, self.h, self.on_button)
+                    footer = ('MENU for CarPlay options. HOME minimizes.' if self.cfg.get('JOG') == 'knob'
+                              else 'BACK hides CarPlay. MENU to stop it.')
+                    self.screen = Screen(self.wid, self.w, self.h, self.on_button, footer=footer)
                 except Exception as e:
                     self.log('no screen: %r' % (e,))
                     self.screen = NoScreen()
@@ -420,7 +450,7 @@ class App(object):
         self.log('menu: %s=%d (%s)' % (key, new_val, 'saved' if ok else 'not saved'))
 
     def on_key(self, name, status, n):
-        act = P.key_action(name, status, n)
+        act = P.key_action(name, status, n, self.cfg.get('JOG', 'knob'))
         if name == 'back' and status == 'press':
             self.send('back-handled')           # within the launcher's 150 ms
         if act is not None and act[0] == 'park':
@@ -496,6 +526,9 @@ class App(object):
                     self.on_engine(line)
                 if self.eng_lines.eof:
                     self.engine_gone()
+            if self.eng_wait_until is not None and self.eng is None and now - self.eng_wait_look >= 0.5:
+                self.eng_wait_look = now
+                self.start_engine()
             if self.screen is not None:
                 self.screen.pump()
         self.flush()

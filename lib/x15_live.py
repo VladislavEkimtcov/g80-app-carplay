@@ -253,7 +253,10 @@ class Health(object):
             return
         if fb_age > self.exit_s:
             rx.phone = 'silent'
-            rx.begin_exit('phone-silent')
+            if common.env_str('RIDE_OUT', '0') == '1':
+                rx.ride_out('phone-silent')          # the engine reconnects; no exit request (the viewer stays)
+            else:
+                rx.begin_exit('phone-silent')
         elif fb_age > self.warn or rx.ev_fail_run >= 8:
             if rx.phone != 'silent':
                 A.log('phone: silent (feedback age %.1f s, event sends failing %d in a row)' % (fb_age, rx.ev_fail_run))
@@ -328,6 +331,14 @@ class Live15(L14.Live):
         self.jog_axis = common.env_str('JOG_AXIS', 'v')
         self.last_swipe = 0.0
         self.jog_count = 0
+        self.knob_lock = threading.Lock()
+        self.knob_select = False
+        self.knob_home = False
+        self.knob_back = False
+        self.knob_tilt = (0, 0)
+        self.knob_tilt_gen = 0
+        X8.KNOB_HID = (self.jog == 'knob')
+        X8.PRIMARY_INPUT = 1 if self.jog == 'knob' else 0
         self.input_path = os.path.join(outdir, 'input.txt')
         self.guide = None
         self.guide_done_t = None
@@ -711,10 +722,31 @@ class Live15(L14.Live):
                 except ValueError:
                     n = 0
                 self.jog_count += 1
-                if self.jog == 'swipe':
+                if self.jog == 'knob':
+                    res = self.knob_wheel(n)
+                elif self.jog == 'swipe':
                     res = self.jog_swipe(n)
                 else:
                     res = 'counted'
+            elif len(parts) == 3 and parts[0] == 'N' and parts[1] in ('select', 'back', 'home') and parts[2] in ('0', '1'):
+                if self.jog == 'knob':
+                    res = self.knob_button(parts[1], parts[2] == '1')
+                else:
+                    res = 'ignored'
+            elif len(parts) == 2 and parts[0] == 'N' and parts[1] == 'reset':
+                if self.jog == 'knob':
+                    res = self.knob_reset()
+                else:
+                    res = 'ignored'
+            elif len(parts) == 3 and parts[0] == 'T':
+                try:
+                    tx, ty = int(parts[1]), int(parts[2])
+                except ValueError:
+                    tx, ty = 0, 0
+                if self.jog == 'knob' and tx in (-1, 0, 1) and ty in (-1, 0, 1) and (tx or ty):
+                    res = self.knob_nudge(tx, ty)
+                else:
+                    res = 'ignored'
             elif len(parts) == 4 and parts[0] == 'E':
                 ev = {'kind': 'key', 'class': parts[1], 'code': parts[2], 'name': parts[3]}
                 if parts[1] == 'media':
@@ -727,6 +759,84 @@ class Live15(L14.Live):
             elif len(parts) == 2 and parts[0] == 'H' and parts[1] == 'clear':
                 res = hud_clear()
             common.append_log(self.input_path, '%.3f %s -> %s\n' % (time.time() - self.t0, ' '.join(parts), res))
+
+    def _send_knob_locked(self, wheel=0):
+        rep = X8.knob_report(self.knob_select, self.knob_home, self.knob_back,
+                             self.knob_tilt[0], self.knob_tilt[1], wheel)
+        return self.send_hid(3, rep)
+
+    def knob_wheel(self, detents):
+        if detents == 0:
+            return 'ignored (0)'
+        self.knob_lock.acquire()
+        try:
+            ok = True
+            rem = int(detents)
+            while rem:
+                step = 127 if rem > 127 else (-127 if rem < -127 else rem)
+                ok = self._send_knob_locked(step) and ok
+                rem -= step
+            ok = self._send_knob_locked(0) and ok
+        finally:
+            self.knob_lock.release()
+        return 'knob wheel %+d' % detents if ok else 'NOT SENT'
+
+    def knob_button(self, which, down):
+        self.knob_lock.acquire()
+        try:
+            if which == 'select':
+                self.knob_select = down
+            elif which == 'back':
+                self.knob_back = down
+            elif which == 'home':
+                self.knob_home = down
+            ok = self._send_knob_locked(0)
+        finally:
+            self.knob_lock.release()
+        return 'knob %s %d' % (which, 1 if down else 0) if ok else 'NOT SENT'
+
+    def knob_nudge(self, tx, ty):
+        """Absolute X/Y nudge at +-127 for 80 ms, then rest (iOS ignores the middle 10% deadzone)."""
+        self.knob_lock.acquire()
+        try:
+            self.knob_tilt_gen += 1
+            gen = self.knob_tilt_gen
+            self.knob_tilt = (tx * 127, ty * 127)
+            ok = self._send_knob_locked(0)
+        finally:
+            self.knob_lock.release()
+        t = threading.Timer(0.08, self._knob_tilt_reset, args=(gen,))
+        t.daemon = True
+        t.start()
+        return 'knob tilt %d,%d' % (tx, ty) if ok else 'NOT SENT'
+
+    def _knob_tilt_reset(self, gen):
+        if self.quit:
+            return
+        self.knob_lock.acquire()
+        try:
+            if gen != self.knob_tilt_gen or self.knob_tilt == (0, 0):
+                return
+            self.knob_tilt = (0, 0)
+            self._send_knob_locked(0)
+        finally:
+            self.knob_lock.release()
+
+    def knob_reset(self):
+        self.knob_lock.acquire()
+        try:
+            self.knob_tilt_gen += 1
+            held = self.knob_select or self.knob_home or self.knob_back or self.knob_tilt != (0, 0)
+            self.knob_select = False
+            self.knob_home = False
+            self.knob_back = False
+            self.knob_tilt = (0, 0)
+            if not held:
+                return 'knob rest'
+            ok = self._send_knob_locked(0)
+        finally:
+            self.knob_lock.release()
+        return 'knob reset' if ok else 'NOT SENT'
 
     def jog_swipe(self, detents):
         now = time.time()
@@ -773,7 +883,7 @@ class Live15(L14.Live):
         t.start()
         return True
 
-    def ride_out(self):
+    def ride_out(self, why='link-lost'):
         """X15_RIDE_OUT=1 (owner, 2026-12-16: ride out a bad cable): the link is lost, but the session is not
         over. This receiver ends without an exit request (status 'link-down', not 'ended', so the viewer and
         its warm decoder stay) and leaves <tmp>/link_lost for the engine, which keeps the port in CarPlay
@@ -785,13 +895,13 @@ class Live15(L14.Live):
                 return False
             self.exiting = True
             self.riding = True
-            self.exit_reason_mem = 'link-lost'
+            self.exit_reason_mem = why
         finally:
             self.x15_lock.release()
-        A.log('link lost: riding it out (receiver %.1f s): this receiver ends, the session stays' % (
-            time.time() - self.t0))
+        A.log('%s: riding it out (receiver %.1f s): this receiver ends, the session stays' % (
+            why, time.time() - self.t0))
         self.set_status('link-down')
-        common.write_atomic(os.path.join(self.tmpdir, 'link_lost'), '%.3f\n' % time.time())
+        common.write_atomic(os.path.join(self.tmpdir, 'link_lost'), '%.3f %s\n' % (time.time(), why))
 
         def later():
             time.sleep(0.3)
@@ -823,9 +933,16 @@ class Live15(L14.Live):
         if natural:
             reason = 'link-lost' if self.link == 'down' else 'timeout'
             self.exit_reason_mem = reason
-            A.log('receiver ends by itself: exit %s' % reason)
-            self.state_word = 'ending'
-            common.request_exit(self.tmpdir, reason, 'receiver')
+            if reason == 'link-lost' and common.env_str('RIDE_OUT', '0') == '1':
+                # the bad cable guard: a marker for the engine, never an exit request (the viewer stays)
+                self.riding = True
+                A.log('receiver ends by itself on a lost link: riding it out')
+                self.set_status('link-down')
+                common.write_atomic(os.path.join(self.tmpdir, 'link_lost'), '%.3f link-lost\n' % time.time())
+            else:
+                A.log('receiver ends by itself: exit %s' % reason)
+                self.state_word = 'ending'
+                common.request_exit(self.tmpdir, reason, 'receiver')
         if self.health:
             self.health.stop()
         if self.stallw:
@@ -838,6 +955,8 @@ class Live15(L14.Live):
         self.note('x15_link', ' '.join(self.health.transitions) if self.health and self.health.transitions else 'none')
         self.note('x15_ev', '%d/%d' % (self.ev_ok, self.ev_fail))
         self.note('x15_nudges', self.nudges)
+        if self.jog == 'knob':
+            self.knob_reset()
         self.note('x15_exit', common.exit_reason(self.tmpdir) or self.exit_reason_mem)
         self.note('x15_jog', self.jog_count)
         if self.guide is not None:
