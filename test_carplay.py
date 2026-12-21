@@ -1479,7 +1479,10 @@ def test_knob_hid():
                    (3, b'\x05\x00\x00\xff'), (3, b'\x05\x00\x00\x00'),
                    (3, b'\x05\x81\x00\x00')], 'knob button + wheel + nudge combine cleanly: %r' % (sent,))
     del sent[:]
-    time.sleep(0.15)
+    end = time.time() + 2.0               # the 80 ms timer, with room for a busy CI runner
+    while not sent and time.time() < end:
+        time.sleep(0.02)
+    time.sleep(0.05)
     check(sent == [(3, b'\x05\x00\x00\x00')], 'knob nudge auto-centres after 80 ms keeping held buttons: %r' % (sent,))
     del sent[:]
     rx.knob_reset()
@@ -1487,13 +1490,38 @@ def test_knob_hid():
     del sent[:]
     rx.knob_reset()
     check(sent == [], 'knob_reset is a no-op when already at rest')
-    # A superseding nudge invalidates the earlier timer.
-    rx.knob_nudge(0, -1)
-    time.sleep(0.03)
-    rx.knob_nudge(0, 1)
-    time.sleep(0.15)
+    # A superseding nudge invalidates the earlier timer. The timers are captured and fired by hand (a 30 ms
+    # sleep against the 80 ms timer raced on a busy CI runner): the new one first, then the stale one late.
+    timers = []
+
+    class FakeTimer(object):
+        def __init__(self, delay, fn, args=()):
+            self.fn, self.args, self.daemon = fn, args, False
+            timers.append(self)
+
+        def start(self):
+            pass
+
+        def fire(self):
+            self.fn(*self.args)
+    real_timer = L15.threading.Timer
+    L15.threading.Timer = FakeTimer
+    try:
+        rx.knob_nudge(0, -1)
+        rx.knob_nudge(0, 1)
+    finally:
+        L15.threading.Timer = real_timer
+    check(len(timers) == 2, 'each nudge arms one centre timer')
+    timers[1].fire()
+    timers[0].fire()                      # the superseded timer, firing after the newer one: must do nothing
     check(sent == [(3, b'\x00\x00\x81\x00'), (3, b'\x00\x00\x7f\x00'), (3, b'\x00\x00\x00\x00')],
           'superseding nudge cancels earlier centre timer: %r' % (sent,))
+    del sent[:]
+    rx.knob_nudge(1, 0)
+    rx.knob_tilt_gen += 1                 # as a newer nudge would: the pending real timer is stale now
+    time.sleep(0.15)
+    check(sent == [(3, b'\x00\x7f\x00\x00')], 'a stale real timer leaves the tilt alone: %r' % (sent,))
+    rx.knob_reset()
 
 
 def main(argv):
