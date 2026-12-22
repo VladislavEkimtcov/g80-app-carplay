@@ -409,7 +409,7 @@ The prime never switches the port and never talks to a phone. It writes nothing 
 Its status is in `stage/prime.txt`, and its result line goes to `service.log`
 (`boot prime ended (...): state=done port=ready chip_cert=... native_lib=...`).
 
-## 11. Music on the car's speakers (1.4.0, 2026-12-21; host-tested, not yet run on the car)
+## 11. Music on the car's speakers (1.4.1, 2026-12-22; host-tested and run in the emulator against the real UISM and MICOM manager, not yet on the car)
 
 **Off by default** (`MUSIC=0`; MENU → `Music on car speakers`) until the car has proven it. What is known from the
 car: a tone on `hw:0,1` with main source `0x61` (Jukebox, S/PDIF) was heard cleanly, 2 of 2 runs (Excursion 27).
@@ -430,7 +430,8 @@ iPhone ── type 100 media / 101 voice, RTP over UDP ──► lib/cpaudio ─
   the phone forgets. It reports `audible media`; it never plays unasked.
 * **Taking the source.** On `audible media`: the car's own source is read from the MICOM lines of
   `/log_data/log/log.log` (`01 10 <src> <mute>`), else asked with `0x0212`. Not known, or a disc (`0x20`-`0x23`): not
-  taken, no sound, the reason logged. Then `0x0110 61 00`, 0.3 s, sound.
+  taken, no sound, the reason logged. Then `0x0110 61 00`, and sound 0.3 s after `cp_snd.py`
+  says it was sent (emulator, 2026-12-22: a fixed wait let the first sound out before the switch).
 * **Giving it back:** after `MUSIC_HOLD` (15 s) without sound, when switched off, at the session's end, and by
   `cp_snd.py` alone when its input closes (the receiver crashed or was killed).
 * **The driver wins.** Another `0x0110` from the car: stop, give nothing back (the new source already plays), press
@@ -447,8 +448,8 @@ iPhone ── type 100 media / 101 voice, RTP over UDP ──► lib/cpaudio ─
 * `Documents/carplay/music_last.txt`: the last session's events (sources, streams, counts; no song names).
 
 Known gaps: with MUSIC switched on during a session, sound starts with the phone's next stream and the song appears
-from the next session on (the phone is asked for it when it connects). When the driver presses the button of the source
-that the car thinks is still playing, the factory may send nothing at all; then the way back is Pause on the phone.
+from the next session on (the phone is asked for it when it connects). RADIO
+pressed while the car's own source is already FM steps to the next band and is seen as the driver's choice (emulator).
 
 Tests: `test_cp_music.py` (the relay against a scripted car, `cp_snd.py`'s allow-list, `cpaudio` with real encrypted
 packets into a real-time stand-in for `aplay`: level, byte order, ducking, losses; SETUP on the real receiver).

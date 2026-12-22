@@ -225,6 +225,8 @@ class Rig(object):
         self.snd.up = True
         self.r = M.Relay(self.snd, self.audio, self.car, lambda: self.pauses.append(self.c.t), can, None, self.c, **kw)
         self.audio.on = self.player
+        self.snd.on = lambda s: s == 'main 1' and self.acks and self.r.on_snd('ok main 0x61 0')
+        self.acks = True
         self.dead = False
 
     def player(self, s):
@@ -343,6 +345,12 @@ def t_relay_blocked():
     g.play()
     g.run(4, heard=0)
     check(g.r.state == 'idle' and g.snd.take() == ['query'], 'no answer: nothing is taken')
+    g = Rig()
+    g.acks = False
+    g.play()
+    check(g.r.state == 'claim' and 'play 1' not in g.audio.take(), 'no sound before the source is switched')
+    g.run(5, heard=0)
+    check(g.r.state == 'idle' and g.snd.take()[-1] == 'main 0', 'no answer: given up, and given back')
     g = Rig()
     g.dead = True
     g.play()

@@ -304,7 +304,8 @@ def snd_command(python=None, script=None, address=None):
 class Relay(object):
     """snd / audio: LineProc-like (start, put, close, alive). source: SourceLog-like. pause: callable, presses
     Pause on the phone. can: CanSocket-like or None. The owner calls tick() about 10 times a second."""
-    CLAIM_S = 0.3                        # after the switch, before the first sound
+    CLAIM_S = 0.3                        # after the switch was made, before the first sound
+    CLAIM_MAX_S = 5.0                    # no word that it was made: given up
     REASSERT_S = 0.5                     # after VR closed, before the source is taken back
     MIX_CLOSED_S = 1.5
     RETRY_S = (1.0, 2.0, 4.0)
@@ -327,6 +328,7 @@ class Relay(object):
         self.state = 'idle'              # idle, claim, hold, release, retry
         self.state_at = self.t0
         self.base = None                 # the car's own source (src, mute)
+        self.main_at = None              # when cp_snd said that our source is on
         self.asked_at = None             # the 0x0212 question, when the log has no source
         self.watching = False
         self.want = False                # the phone's music makes sound and we do not play it
@@ -506,7 +508,9 @@ class Relay(object):
             p = line.split()
             if p[:2] != ['ok', 'text']:
                 self.log('cp_snd: %s' % line)
-            if p[:1] == ['last'] and self.base is None and len(p) == 2 and p[1] != 'none':
+            if p[:3] == ['ok', 'main', '0x%02x' % OURS]:
+                self.main_at = self.clock()
+            elif p[:1] == ['last'] and self.base is None and len(p) == 2 and p[1] != 'none':
                 src = int(p[1], 16)
                 if src not in TRANSIENT and src not in (OURS, 0xFF):
                     self.base = (src, 0)
@@ -547,15 +551,17 @@ class Relay(object):
                 self.log('not taken: %s' % why)
             self.want = False
             return
+        self.main_at = None
         self.snd.put('base 0x%02x %d' % self.base)
+        self.go('claim')
         if not self.snd.put('main 1'):
             self.want = False
+            self.go('idle')
             return
         self.count['claims'] += 1
         self.want = self.interrupted = False
         self.reassert_at = None
         self.last_sound = now
-        self.go('claim')
 
     def _release(self):
         self.go('release')
@@ -695,8 +701,8 @@ class Relay(object):
                     self.base = got
                 else:
                     self.base = self.asked_at = None
-                    if not self.snd.alive():
-                        self.snd.start()
+                if not self.snd.alive():
+                    self.snd.start()             # its start takes a second or more: before the music needs it
                 self.mix_open.clear()
                 self.log('the car\'s source: %s' % ('0x%02x' % got[0] if got else 'not in its log'))
             elif active:
@@ -706,7 +712,13 @@ class Relay(object):
             s = self.state
             if s == 'idle' and self.want and self.sound:
                 self._claim(now)
-            elif s == 'claim' and now - self.state_at >= self.CLAIM_S:
+            elif s == 'claim' and self.main_at is None:
+                if now - self.state_at > self.CLAIM_MAX_S:
+                    self.log('no word that the source was switched: given up until the next stream')
+                    self.want = False
+                    self.snd.put('main 0')
+                    self.go('idle')
+            elif s == 'claim' and now - self.main_at >= self.CLAIM_S:
                 self.go('hold')
                 self._text_on()
                 self.audio.put('play 1')
