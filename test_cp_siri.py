@@ -357,10 +357,10 @@ def t_menu():
     import cp_proto as P
     import json
     check(P.CONFIG['SIRI'][0] == 0, 'off until the car has proven it')
-    check(P.parse_app_line('set SIRI 1') == ('set', 'SIRI', 1) and P.menu_toggle_label('siri', False) ==
+    check(P.parse_app_line('set SIRI 1') == ('set', 'SIRI', 1) and P.menu_toggle_label('siri', {'SIRI': 0}) ==
           'Siri on voice button: Off', 'the menu\'s switch')
     items = json.load(open(os.path.join(HERE, 'app.json')))['menu_items']
-    check(len(items) <= 6 and items[-1]['id'] == 'siri' and all([len(i['label']) <= 30 for i in items]), 'app.json')
+    check(len(items) <= 6 and 'siri' in [i['id'] for i in items] and all([len(i['label']) <= 30 for i in items]), 'app.json')
 
 
 # ------------------------------------------------------------------ the button's logic (cpkeys --sim)

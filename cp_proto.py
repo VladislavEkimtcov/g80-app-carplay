@@ -293,27 +293,50 @@ CONFIG = {
     # out of sight in the rear-display half (y = 720) at boot so CarPlay starts faster
     'CARPLAY_ON_PLUG': (1, 'int', 0, 1),    # on by default since 1.3.0 (owner 2026-12-21)
     'WARM_AT_BOOT': (1, 'int', 0, 1),
+    # read by the CarPlay service: a CarPlay tile in the car's Home > Media while the iPhone is there, in place of
+    # the empty Jukebox's (section 13). Nothing of the car is written. Off until the car has proven it
+    'JUKEBOX_TILE': (0, 'int', 0, 1),
 }
 _KEY_RE = re.compile(r'^[A-Z][A-Z0-9_]*$')
 
-# MENU button toggle items (app.json "menu_items", launcher 1.7.0): (menu_id, config_key, label_prefix)
+# MENU button toggle items (app.json "menu_items", launcher 1.7.0): (menu_id, config_key, label_prefix).
+# The launcher lists no app with more than 6 items, so the two start-up settings share one: each tap is the next
+# of its four states (START_STATES).
 MENU_TOGGLES = (
     ('ride-out', 'RIDE_OUT', 'Bad cable guard'),
-    ('on-plug', 'CARPLAY_ON_PLUG', 'Auto-start on plug'),
-    ('warm-boot', 'WARM_AT_BOOT', 'Prewarm at boot'),
+    ('on-plug', 'CARPLAY_ON_PLUG', 'Auto-start'),
     ('music', 'MUSIC', 'Enable audio relay'),
     ('siri', 'SIRI', 'Siri on voice button'),
+    ('jukebox', 'JUKEBOX_TILE', 'Replace jukebox icon'),
 )
-TOGGLE_KEYS = tuple([t[1] for t in MENU_TOGGLES])
+START_STATES = ((1, 1), (1, 0), (0, 1), (0, 0))         # CARPLAY_ON_PLUG, WARM_AT_BOOT
+TOGGLE_KEYS = tuple([t[1] for t in MENU_TOGGLES] + ['WARM_AT_BOOT'])
 TOGGLE_BY_ID = dict([(t[0], t) for t in MENU_TOGGLES])
 
 
-def menu_toggle_label(menu_id, val):
-    """'Bad cable guard: On' / 'Bad cable guard: Off' for a toggle item id, or None."""
+def _on(v):
+    return 'On' if v else 'Off'
+
+
+def menu_toggle_label(menu_id, cfg):
+    """'Bad cable guard: On', 'Auto-start: On, prewarm: Off' for a toggle item id, or None."""
     t = TOGGLE_BY_ID.get(menu_id)
     if t is None:
         return None
-    return '%s: %s' % (t[2], 'On' if val else 'Off')
+    if menu_id == 'on-plug':
+        return '%s: %s, prewarm: %s' % (t[2], _on(cfg.get(t[1])), _on(cfg.get('WARM_AT_BOOT')))
+    return '%s: %s' % (t[2], _on(cfg.get(t[1])))
+
+
+def menu_toggle_next(menu_id, cfg):
+    """[(config key, new value)] of a tap: only what changes."""
+    key = TOGGLE_BY_ID[menu_id][1]
+    if menu_id != 'on-plug':
+        return [(key, 0 if cfg.get(key) == 1 else 1)]
+    keys = (key, 'WARM_AT_BOOT')
+    now = tuple([1 if cfg.get(k) == 1 else 0 for k in keys])
+    new = START_STATES[(START_STATES.index(now) + 1) % len(START_STATES)]
+    return [(k, v) for k, v, old in zip(keys, new, now) if v != old]
 
 
 def update_config_text(text, updates):

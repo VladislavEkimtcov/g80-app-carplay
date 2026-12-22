@@ -5,7 +5,7 @@ section 10, spec 80 section 10).
     started by g80launcher as bin/carplay-service (meego, cwd /, fd 3 = g80svc/1, no window)
 
 It reads CarPlay's options (data/config.txt, a Documents/carplay/config.txt copy wins, cp_proto.parse_config)
-and acts on two of them:
+and acts on three of them:
 
 * CARPLAY_ON_PLUG=1: watch the console USB port (1-1, docs/47) once a second; when an iPhone (USB vendor
   05ac) appears there, ask the launcher to open CarPlay ("open"). The app does the rest (its own plug
@@ -18,7 +18,11 @@ and acts on two of them:
   starts (or reverse camera AppCamera appears, or WARM_AT_BOOT is turned off). The clip is copied into RAM
   (/tmp/g80carplay_warm) so pulling the card never holds an open handle on it.
 
-Both are on by default since 1.3.0 (owner 2026-12-21). Three guards sit in front of them:
+* JUKEBOX_TILE=1: a CarPlay tile in the car's Home > Media while the iPhone is there (cp_tile.py, which this
+  service starts from a copy in RAM, tells when to show it, and cleans up after; spec 80 section 13). A tap on
+  it = "open".
+
+The first two are on by default since 1.3.0 (owner 2026-12-21). Three guards sit in front of them:
 
 * Battery guard (PowerGate): the unit also boots on the battery with the car off. While MICOM says the car
   is off (no ACC, no IGN), nothing is warmed or primed and no iPhone opens CarPlay; the parked decoder is
@@ -39,10 +43,11 @@ so the card is read-only the rest of the time. Python 2.6 (the head unit) and 3 
 
 Test hooks: CP_USB_ROOT (stands in for /sys/bus/usb/devices), CP_ENGINE_PID (the engine's pid file),
 CP_POWER_FILE (the car's power state), CP_PRIME_CMD / CP_PRIME_BASE (the boot prime),
-CP_WARM_DIR (stands in for /tmp/g80carplay_warm), CP_WARM_CMD (replaces cp_warm.py), CP_SVC_POLL (seconds
+CP_WARM_DIR (stands in for /tmp/g80carplay_warm), CP_WARM_CMD (replaces cp_warm.py), CP_TILE_DIR / CP_TILE_CMD (the tile), CP_SVC_POLL (seconds
 between looks), CP_SVC_QUIET (ENGINE_QUIET_S).
 """
 import errno
+import fcntl
 import os
 import select
 import shutil
@@ -180,16 +185,20 @@ class Chan(object):
         except socket.error:
             self.eof = True
 
-    def poll(self, timeout):
+    def poll(self, timeout, also=None):
+        """also: another fd to wake up for. True when it has something."""
         if self.eof:
             time.sleep(min(timeout, 0.2))
-            return
+            return False
         try:
-            r = select.select([self.sock], [], [], max(0.0, timeout))[0]
+            r = select.select([self.sock] + ([also] if also is not None else []), [], [], max(0.0, timeout))[0]
         except select.error:
-            return
-        if not r:
-            return
+            return False
+        if self.sock in r:
+            self.receive()
+        return also is not None and also in r
+
+    def receive(self):
         try:
             data = self.sock.recv(4096)
         except socket.error as e:
@@ -459,6 +468,149 @@ class WarmSupervisor(object):
             self.start(cfg, now)
 
 
+# ------------------------------------------------------------------ the CarPlay tile in Home > Media
+TILE_DIR = '/tmp/g80carplay_tile'
+TILE_FILES = ('cp_tile.py', 'qm_patch.py', 'cp_app.py', 'cp_proto.py')
+TILE_HIDE_S = 15.0        # the iPhone gone this long before the tile goes (it leaves and returns around a session)
+TILE_STOP_S = 4.0         # cp_tile.py puts everything back in well under this
+TILE_MAX_FAILS = 3
+TILE_RETRY_S = 5.0
+
+
+class TileSupervisor(object):
+    """Runs cp_tile.py, from RAM (the card can be pulled) and in a session of its own: the launcher kills this
+    service's process group when the card goes, and the helper must live to put the car's menu back. If the
+    helper dies, the overlays are taken off here."""
+
+    def __init__(self, app_dir, tile_dir, log, cmd=None):
+        self.app_dir, self.tile_dir, self.log, self.cmd = app_dir, tile_dir, log, cmd
+        self.proc = None
+        self.buf = b''
+        self.sent = None
+        self.seen_t = None                 # last time the iPhone (or CarPlay) was there
+        self.fails = 0
+        self.retry_at = 0.0
+        self.runs = 0
+        self.swept = False
+
+    def sweep(self):
+        """Overlays without their helper. The paths left on (none, unless umount failed)."""
+        try:
+            import cp_tile
+            if cp_tile.mounts():
+                left = cp_tile.lift()
+                self.log.add('tile: overlays of an ended helper taken off%s' % (
+                    '' if not left else ', except %s' % ' '.join(left)))
+        except Exception as e:
+            self.log.add('tile: sweep failed: %r' % (e,))
+
+    def start(self, now):
+        self.runs += 1
+        ram = os.path.join(self.tile_dir, 'run.%d.%d' % (os.getpid(), self.runs))
+        try:
+            if os.path.isdir(self.tile_dir):
+                for n in os.listdir(self.tile_dir):        # a removed file stays whole for a menu that has it open
+                    if n.startswith('run.'):
+                        shutil.rmtree(os.path.join(self.tile_dir, n), ignore_errors=True)
+            os.makedirs(ram)
+            for f in TILE_FILES:
+                shutil.copy(os.path.join(self.app_dir, 'lib', f), ram)
+            for f in os.listdir(os.path.join(self.app_dir, 'data', 'tile')):
+                shutil.copy(os.path.join(self.app_dir, 'data', 'tile', f), ram)
+                os.chmod(os.path.join(ram, f), 0o644)
+            cmd = self.cmd.split() if self.cmd else [sys.executable or 'python', '-B', os.path.join(ram, 'cp_tile.py')]
+            err = open(os.path.join(self.tile_dir, 'err.txt'), 'w')
+            try:
+                self.proc = subprocess.Popen(cmd + [ram], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
+                                             cwd='/', close_fds=True, preexec_fn=os.setsid)
+            finally:
+                err.close()
+        except (IOError, OSError) as e:
+            self.fails += 1
+            self.retry_at = now + TILE_RETRY_S
+            self.log.add('tile: not started: %r' % (e,))
+            return
+        fd = self.proc.stdout.fileno()
+        fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) | os.O_NONBLOCK)
+        self.buf, self.sent = b'', None
+
+    def fd(self):
+        return self.proc.stdout.fileno() if self.proc is not None else None
+
+    def lines(self):
+        try:
+            data = os.read(self.proc.stdout.fileno(), 8192)
+        except OSError:
+            data = b''
+        self.buf += data
+        out = self.buf.split(b'\n')
+        self.buf = out.pop()[-4096:]
+        return [x.decode('ascii', 'replace') for x in out]
+
+    def stop(self, why):
+        if self.proc is None:
+            return
+        p, self.proc = self.proc, None
+        try:
+            p.stdin.close()
+        except (IOError, OSError):
+            pass
+        for act, wait in ((None, TILE_STOP_S), (p.terminate, 1.0), (p.kill, 1.0)):
+            if act is not None:
+                try:
+                    act()
+                except OSError:
+                    pass
+            end = time.time() + wait
+            while p.poll() is None and time.time() < end:
+                time.sleep(0.02)
+            if p.poll() is not None:
+                break
+        p.stdout.close()
+        self.sweep()
+        self.log.add('tile: off (%s)' % why)
+
+    def tick(self, now, enabled, there, updating):
+        """One look. True when the tile was tapped."""
+        if not self.swept:
+            self.swept = True
+            self.sweep()                   # an earlier service and its helper both killed
+        if not enabled or updating:
+            self.stop('a card update is running' if updating else 'switched off')
+            if not enabled:
+                self.fails = 0
+            return False
+        if there:
+            self.seen_t = now
+        want = self.seen_t is not None and now - self.seen_t < TILE_HIDE_S
+        if self.proc is None:
+            if self.fails >= TILE_MAX_FAILS or now < self.retry_at:
+                return False
+            self.start(now)
+            if self.proc is None:
+                return False
+        tapped = False
+        for line in self.lines():
+            if line == 'tap':
+                tapped = True
+            elif line.startswith('log '):
+                self.log.add('tile: ' + line[4:])
+        if self.proc.poll() is not None:
+            self.log.add('tile: the helper ended by itself (%s)' % self.proc.returncode)
+            self.proc = None
+            self.sweep()
+            self.fails += 1
+            self.retry_at = now + TILE_RETRY_S
+        elif want != self.sent:
+            self.sent = want
+            try:
+                self.proc.stdin.write(('want %d\n' % want).encode('ascii'))
+                self.proc.stdin.flush()
+            except (IOError, OSError):
+                pass                       # it just died: seen at the next look
+        return tapped
+
+
 # ------------------------------------------------------------------ the car's power state (battery guard)
 POWER_POLL_ON_S = 10.0
 POWER_POLL_OFF_S = 5.0
@@ -686,6 +838,8 @@ class Service(object):
         self.watch = PlugWatch(run > 1, quiet_s)
         self.warmer = WarmSupervisor(app_dir, warm_dir or os.environ.get('CP_WARM_DIR') or WARM_DIR,
                                      self.log, warm_cmd=warm_cmd or os.environ.get('CP_WARM_CMD') or None)
+        self.tile = TileSupervisor(app_dir, os.environ.get('CP_TILE_DIR') or TILE_DIR, self.log,
+                                   os.environ.get('CP_TILE_CMD') or None)
         self.quitting = False
         self.retry = None                  # (time, tries left) for a transient busy
         self.updating = False
@@ -700,6 +854,7 @@ class Service(object):
         notes = []
         new_cfg = load_config(self.app_dir, self.data_dir, notes)
         old_plug, old_warm = self.cfg['CARPLAY_ON_PLUG'], self.cfg['WARM_AT_BOOT']
+        old_tile = self.cfg['JUKEBOX_TILE']
         self.cfg = new_cfg
         for n in notes:
             self.log.add(n)
@@ -708,6 +863,8 @@ class Service(object):
                 new_cfg['CARPLAY_ON_PLUG'], new_cfg['WARM_AT_BOOT']))
             if new_cfg['WARM_AT_BOOT'] == 1 and old_warm == 0:
                 self.warmer.reset()
+        if new_cfg['JUKEBOX_TILE'] != old_tile:
+            self.log.add('config reloaded: JUKEBOX_TILE=%d' % new_cfg['JUKEBOX_TILE'])
 
     def on_other(self, line):
         if line == 'quit':
@@ -738,9 +895,10 @@ class Service(object):
 
     def run(self):
         on_plug, warm = self.cfg['CARPLAY_ON_PLUG'] == 1, self.cfg['WARM_AT_BOOT'] == 1
-        if not on_plug and not warm:
+        if not on_plug and not warm and not self.cfg['JUKEBOX_TILE']:
             return 0                       # nothing to do: no line, no write; exit 0 = not restarted
-        self.log.add('service start %d: CARPLAY_ON_PLUG=%d WARM_AT_BOOT=%d' % (self.run_no, on_plug, warm))
+        self.log.add('service start %d: CARPLAY_ON_PLUG=%d WARM_AT_BOOT=%d JUKEBOX_TILE=%d' % (
+            self.run_no, on_plug, warm, self.cfg['JUKEBOX_TILE']))
         for n in self.notes:
             self.log.add(n)
         if on_plug:
@@ -752,9 +910,11 @@ class Service(object):
             now = time.time()
             self.maybe_reload_config()
             on_plug, warm = self.cfg['CARPLAY_ON_PLUG'] == 1, self.cfg['WARM_AT_BOOT'] == 1
-            if not on_plug and not warm:
+            tile = self.cfg['JUKEBOX_TILE'] == 1
+            if not on_plug and not warm and not tile:
                 self.warmer.stop('disabled')
-                self.log.add('both CARPLAY_ON_PLUG and WARM_AT_BOOT are 0: exiting')
+                self.tile.stop('switched off')
+                self.log.add('CARPLAY_ON_PLUG, WARM_AT_BOOT and JUKEBOX_TILE are all 0: exiting')
                 self.flush(force=True)
                 return 0
             eng = engine_alive(self.engine_pid)
@@ -768,6 +928,9 @@ class Service(object):
                 self.updating = updating
                 self.log.add('a card update is running: paused (no card writes, no prime, no auto-start)'
                              if updating else 'the card update is over: resumed')
+            if self.tile.tick(now, tile, powered and (eng or (tile and phone_on_port(self.usb_root))), updating):
+                self.retry = None
+                self.ask_open('CarPlay tile tapped')
             self.primer.tick(now)
             if warm and powered and not eng and not updating and not self.primer.tried and not self.primer.running():
                 self.primer.start(now)
@@ -787,9 +950,13 @@ class Service(object):
             self.flush()
             end = now + self.poll_s
             while not self.quitting and not self.chan.eof and time.time() < end:
-                self.chan.poll(end - time.time())
+                woken = self.chan.poll(end - time.time(), self.tile.fd())
                 while self.chan.lines:
                     self.on_other(self.chan.lines.pop(0))
+                if woken:                  # a tap opens CarPlay now, not at the next look
+                    time.sleep(0.05)
+                    break
+        self.tile.stop('quit' if self.quitting else 'launcher gone')     # first: we have 1 s before SIGTERM
         self.warmer.stop('quit' if self.quitting else 'launcher-gone')
         self.log.add('service end (%s)' % ('quit' if self.quitting else 'launcher gone'))
         if not self.chan.eof:

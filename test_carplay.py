@@ -314,29 +314,42 @@ def test_port_pure():
     check(P.parse_app_line('set WARM_AT_BOOT 1') == ('set', 'WARM_AT_BOOT', 1), 'app line: set WARM_AT_BOOT 1')
     check(P.parse_app_line('set UNKNOWN 1') is None, 'app line: unknown set rejected')
     check(P.parse_app_line('set RIDE_OUT 2') is None, 'app line: invalid set value rejected')
-    check(P.menu_toggle_label('ride-out', True) == 'Bad cable guard: On', 'menu_toggle_label on')
-    check(P.menu_toggle_label('ride-out', False) == 'Bad cable guard: Off', 'menu_toggle_label off')
-    check(P.menu_toggle_label('on-plug', True) == 'Auto-start on plug: On', 'menu_toggle_label on-plug')
-    check(P.menu_toggle_label('warm-boot', False) == 'Prewarm at boot: Off', 'menu_toggle_label warm-boot')
+    check(P.menu_toggle_label('ride-out', {'RIDE_OUT': 1}) == 'Bad cable guard: On', 'menu_toggle_label on')
+    check(P.menu_toggle_label('ride-out', {'RIDE_OUT': 0}) == 'Bad cable guard: Off', 'menu_toggle_label off')
+    check(P.menu_toggle_label('nope', {}) is None, 'menu_toggle_label: unknown id')
+    # the two start-up settings share one row (the launcher takes 6 items): each tap is the next of 4 states
+    c, seen = {'CARPLAY_ON_PLUG': 1, 'WARM_AT_BOOT': 1}, []
+    for _ in range(4):
+        seen.append(P.menu_toggle_label('on-plug', c))
+        c.update(dict(P.menu_toggle_next('on-plug', c)))
+    check(seen == ['Auto-start: On, prewarm: On', 'Auto-start: On, prewarm: Off', 'Auto-start: Off, prewarm: On',
+                   'Auto-start: Off, prewarm: Off'] and c == {'CARPLAY_ON_PLUG': 1, 'WARM_AT_BOOT': 1},
+          'start-up settings: four states, then round again: %r' % (seen,))
+    check(P.menu_toggle_next('on-plug', {'CARPLAY_ON_PLUG': 1, 'WARM_AT_BOOT': 1}) == [('WARM_AT_BOOT', 0)],
+          'start-up settings: only what changes is saved')
+    check(P.menu_toggle_next('jukebox', {'JUKEBOX_TILE': 0}) == [('JUKEBOX_TILE', 1)]
+          and P.menu_toggle_label('jukebox', {'JUKEBOX_TILE': 1}) == 'Replace jukebox icon: On'
+          and P.CONFIG['JUKEBOX_TILE'][0] == 0, 'Replace jukebox icon: a switch, off until the car has proven it')
     upd = P.update_config_text('# keep\nRIDE_OUT=1 # note\nFOO=bar\n', {'RIDE_OUT': 0, 'WARM_AT_BOOT': 1})
     check('# keep\n' in upd and 'RIDE_OUT=0 # note' in upd and 'FOO=bar\n' in upd and 'WARM_AT_BOOT=1\n' in upd,
           'update_config_text keeps comments and appends missing keys: %r' % (upd,))
     check(aj.get('menu_item') == {'id': 'hud-clear', 'label': 'Clear navi arrow'},
           'app.json: MENU item Clear navi arrow (launcher 1.5.0)')
-    check([it['id'] for it in aj.get('menu_items', [])] == ['hud-clear', 'ride-out', 'on-plug', 'warm-boot', 'music',
-                                                                 'siri'],
-          'app.json: menu_items lists hud-clear and the 5 toggles')
-    check([it['label'] for it in aj['menu_items'][1:]] == [P.menu_toggle_label(m, P.CONFIG[k][0] == 1)
+    check([it['id'] for it in aj.get('menu_items', [])] == ['hud-clear', 'ride-out', 'on-plug', 'music', 'siri',
+                                                                 'jukebox'],
+          'app.json: menu_items lists hud-clear and the 5 toggles (a 7th item: the launcher drops the whole app)')
+    check([it['label'] for it in aj['menu_items'][1:]] == [P.menu_toggle_label(m, P.parse_config(''))
                                                            for m, k, _ in P.MENU_TOGGLES],
           'app.json: the labels say the defaults')
     check(P.CONFIG['MUSIC'][0] == 0, 'music through the car stays off until the car has proven it')
-    check(P.menu_toggle_label('music', True) == 'Enable audio relay: On' and 'MUSIC_TITLE' not in P.CONFIG
+    check(P.menu_toggle_label('music', {'MUSIC': 1}) == 'Enable audio relay: On' and 'MUSIC_TITLE' not in P.CONFIG
           and P.parse_app_line('set MUSIC 1') == ('set', 'MUSIC', 1), 'one switch for the sound and the song')
     check("self.udp_key('M %d' % val)" in src_e and "len(parts) == 2 and parts[0] == 'M'"
           in open(os.path.join(HERE, 'lib', 'x15_live.py')).read(), 'the switch: the engine and the receiver agree')
     check("self.udp_key('S %d' % val)" in src_e and "parts[0] == 'S' and parts[1] in ('0', '1')"
           in open(os.path.join(HERE, 'lib', 'x15_live.py')).read(), 'the same for Siri\'s switch')
-    check(all([len(P.menu_toggle_label(mid, v)) <= 30 for mid, _, _ in P.MENU_TOGGLES for v in (True, False)]),
+    check(all([len(P.menu_toggle_label(mid, dict([(k, v) for k in P.TOGGLE_KEYS]))) <= 30
+               for mid, _, _ in P.MENU_TOGGLES for v in (1, 0)]),
           'app.json: all toggle menu labels fit within 30 chars')
     check("'HUD_DUMP': self.data_dir or ''" in src_e, 'engine: the relay dumps into Documents/carplay')
     src = open(os.path.join(HERE, 'cp_engine.py')).read()
@@ -1196,8 +1209,8 @@ def test_adapter():
         say('hello g80app/1 en 1280 720')       # fullscreen (launcher 1.4.0)
         check(lines('ready', 3), 'adapter: ready right after hello')
         check(lines('menu-label ride-out Bad cable guard: On', 2), 'adapter: sends initial ride-out label')
-        check(lines('menu-label on-plug Auto-start on plug: On', 2), 'adapter: sends initial on-plug label (on by default)')
-        check(lines('menu-label warm-boot Prewarm at boot: On', 2), 'adapter: sends initial warm-boot label (on by default)')
+        check(lines('menu-label on-plug Auto-start: On, prewarm: On', 2), 'adapter: sends the start-up label (both on by default)')
+        check(lines('menu-label jukebox Replace jukebox icon: Off', 2), 'adapter: sends the jukebox label (off by default)')
         check(lines('title Plug in iPhone'), 'adapter: tile says Plug in iPhone')
         say('ping 5')
         check(lines('pong 5', 2), 'adapter: ping answered')
@@ -1237,8 +1250,11 @@ def test_adapter():
         check('setting: RIDE_OUT=0' in r.carplay_log(), 'adapter: engine got set RIDE_OUT 0')
         cfg_txt = open(os.path.join(r.data, 'config.txt')).read()
         check('RIDE_OUT=0' in cfg_txt, 'adapter: RIDE_OUT=0 saved to Documents/carplay/config.txt')
-        say('menu warm-boot')
-        check(lines('menu-label warm-boot Prewarm at boot: Off', 2), 'adapter: warm-boot toggled Off')
+        say('menu jukebox')
+        check(lines('menu-label jukebox Replace jukebox icon: On', 2), 'adapter: jukebox toggled On')
+        check('JUKEBOX_TILE=1' in open(os.path.join(r.data, 'config.txt')).read(), 'adapter: JUKEBOX_TILE=1 saved')
+        say('menu on-plug')
+        check(lines('menu-label on-plug Auto-start: On, prewarm: Off', 2), 'adapter: prewarm toggled Off')
         cfg_txt = open(os.path.join(r.data, 'config.txt')).read()
         check('WARM_AT_BOOT=0' in cfg_txt, 'adapter: WARM_AT_BOOT=0 saved to Documents/carplay/config.txt')
         say('key back long')                   # held BACK: nothing (it parks on the press only)

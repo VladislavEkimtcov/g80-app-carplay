@@ -78,3 +78,8 @@ MUSIC_HOLD=15
 SIRI=0
 SIRI_HOLD_MS=500
 SIRI_DUPLEX=0
+# a CarPlay tile in the car's own Home > Media (MENU > Replace jukebox icon) while the iPhone is there; a tap opens
+# CarPlay. It takes the place of the Jukebox, which is hidden while empty; music on the Jukebox keeps the car's own
+# tile. Nothing of the car is changed: our pictures lie over the car's from memory, never during a card update,
+# and a restart leaves nothing. Off (0) until proven on the car.
+JUKEBOX_TILE=0

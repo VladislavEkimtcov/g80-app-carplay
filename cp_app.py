@@ -503,10 +503,8 @@ class App(object):
                 self.log('menu: unknown item %s' % m[1])
 
     def send_menu_labels(self):
-        for mid, key, _ in P.MENU_TOGGLES:
-            label = P.menu_toggle_label(mid, self.cfg.get(key, 0) == 1)
-            if label:
-                self.send('menu-label %s %s' % (mid, label))
+        for mid, _, _ in P.MENU_TOGGLES:
+            self.send('menu-label %s %s' % (mid, P.menu_toggle_label(mid, self.cfg)))
 
     def save_config_updates(self, updates):
         path = os.path.join(self.data_dir, 'config.txt')
@@ -533,15 +531,13 @@ class App(object):
             return False
 
     def toggle_setting(self, menu_id):
-        mid, key, _ = P.TOGGLE_BY_ID[menu_id]
-        new_val = 0 if self.cfg.get(key, 0) == 1 else 1
-        self.cfg[key] = new_val
-        ok = self.save_config_updates({key: new_val})
-        label = P.menu_toggle_label(mid, new_val == 1)
-        if label:
-            self.send('menu-label %s %s' % (mid, label))
-        self.to_engine('set %s %d' % (key, new_val))
-        self.log('menu: %s=%d (%s)' % (key, new_val, 'saved' if ok else 'not saved'))
+        new = P.menu_toggle_next(menu_id, self.cfg)
+        self.cfg.update(dict(new))
+        ok = self.save_config_updates(dict(new))
+        self.send('menu-label %s %s' % (menu_id, P.menu_toggle_label(menu_id, self.cfg)))
+        for key, val in new:
+            self.to_engine('set %s %d' % (key, val))
+            self.log('menu: %s=%d (%s)' % (key, val, 'saved' if ok else 'not saved'))
 
     def on_key(self, name, status, n):
         act = P.key_action(name, status, n, self.cfg.get('JOG', 'knob'), live=self.word == 'live')

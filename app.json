@@ -4,10 +4,10 @@
  "menu_items":[
    {"id":"hud-clear","label":"Clear navi arrow"},
    {"id":"ride-out","label":"Bad cable guard: On","stay":true},
-   {"id":"on-plug","label":"Auto-start on plug: On","stay":true},
-   {"id":"warm-boot","label":"Prewarm at boot: On","stay":true},
+   {"id":"on-plug","label":"Auto-start: On, prewarm: On","stay":true},
    {"id":"music","label":"Enable audio relay: Off","stay":true},
-   {"id":"siri","label":"Siri on voice button: Off","stay":true}
+   {"id":"siri","label":"Siri on voice button: Off","stay":true},
+   {"id":"jukebox","label":"Replace jukebox icon: Off","stay":true}
  ],
  "service":{"exec":"bin/carplay-service"},
  "min_free_mb":30,"order":5,"lang":["en"]}
