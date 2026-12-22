@@ -430,6 +430,7 @@ class Receiver(object):
         # hooks for excursion 14 (live video/audio); None keeps the excursion 8 behaviour
         self.frame_hook = None                  # fn(label, scid, op, header, body) per screen frame
         self.audio_hook = None                  # fn(label, meta, packet) per audio packet
+        self.audio_open = None                  # fn(meta, key) -> UDP port of another reader, or None
         self.request_hook = None                # excursion 15: fn(method, path, plist) per request
         self.stream_takeover = None             # excursion 15: fn(conn, scid, label) -> True = a native
                                                 # process owns the screen-stream socket from now on
@@ -612,6 +613,16 @@ class Receiver(object):
                     s.sendto(C.B(r), peer)
                 except Exception as e:
                     A.log('timing reply: %r' % (e,))
+
+    def audio_port(self, meta, key):
+        """audio_open hook (cp_music.Relay.open_stream): the UDP port of whoever plays this stream, or None."""
+        if self.audio_open is None:
+            return None
+        try:
+            return self.audio_open(meta, key)
+        except Exception as e:
+            A.log('audio_open: %r' % (e,))
+            return None
 
     def udp_drain(self, s, label, meta=None):
         n = nbytes = 0
@@ -1049,10 +1060,15 @@ class Conn(object):
                     rx.spawn(rx.screen_loop, lst, scid, 'screen_' + label)
                     resp.append({'type': 110, 'dataPort': lst.getsockname()[1]})
                 elif ty in (100, 101, 102):
-                    d = rx.udp_socket()
                     meta = {'type': ty, 'scid': scid, 'audioFormat': s.get('audioFormat'),
                             'audioType': s.get('audioType'), 'input': s.get('input')}
                     self.log('  audio stream %s: %r' % (label, meta))
+                    port = rx.audio_port(meta, out_key)
+                    if port:                              # the music relay's own process reads it
+                        resp.append({'type': ty, 'streamConnectionID': scid, 'dataPort': port})
+                        rx.add_list('streams_setup', '%s' % (ty,))
+                        continue
+                    d = rx.udp_socket()
                     rx.spawn(rx.udp_drain, d, 'audio_' + label, meta)
                     r = {'type': ty, 'streamConnectionID': scid, 'dataPort': d.getsockname()[1]}
                     if ty == 102:

@@ -64,3 +64,11 @@ RIDE_OUT_SECS=20
 #   keeps it parked there until CarPlay starts (or reverse camera opens) so CarPlay gets going faster
 CARPLAY_ON_PLUG=1
 WARM_AT_BOOT=1
+# CarPlay music on the car's speakers: the car's source is switched to its (empty) Jukebox while the iPhone
+# plays, spoken directions are mixed over the music, and the car's own source comes back after MUSIC_HOLD
+# seconds of silence, or at once when you pick one. Off (0) until proven on the car; not while a disc plays.
+# MUSIC_TITLE=1: "Title - Artist" on the instrument cluster while it plays (long ones scroll)
+MUSIC=0
+MUSIC_TITLE=1
+MUSIC_DEV=hw:0,1
+MUSIC_HOLD=15

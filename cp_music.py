@@ -1,0 +1,804 @@
+# -*- coding: utf-8 -*-
+"""CarPlay music through the car's speakers as its Jukebox source, with the song on the cluster (spec 80 section 11).
+
+    iPhone --type 100/101 PCM--> lib/cpaudio (decrypt, mix, duck) --aplay--> hw:0,1 --S/PDIF--> amplifier
+    iPhone --iAP2 0x5001------> Relay --"Title - Artist"--> cp_snd.py (meego) --> MICOM --> cluster, TP 0x4E2
+                                Relay --main source 0x61--> cp_snd.py (meego) --> MICOM
+
+The Relay takes the car's source when the phone's music makes sound, and gives it back when the music has been
+silent for HOLD_S, when the session ends, or when the driver picks another source (then the phone is paused).
+What the factory does is read from its MICOM log (/log_data/log/log.log), never guessed.
+
+Pure parts (host tests drive them with a fake clock): NowPlaying, song_line, Scroller, SourceLog, Relay.
+Head unit Python 2.6; also Python 3.
+"""
+import collections
+import os
+import re
+import sys
+import threading
+import time
+
+try:
+    import cp_snd
+    import cp_tp
+except ImportError:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import cp_snd
+    import cp_tp
+
+OURS = cp_snd.OURS
+CAR_LOG = '/log_data/log/log.log'
+PLAYER = 'exec aplay -q -D %s -t raw -f S16_LE -r 48000 -c 2 --buffer-time=120000 --period-time=20000'
+PCM_48K_STEREO = 0x8000                  # the AirPlay audioFormat bit
+# sources that speak over the driver's own for a moment and then hand back (TTS, traffic, VR; 0xFE = mute)
+TRANSIENT = (0xD3, 0xD4, 0xE0, 0xE1, 0xE2, 0xE3, 0xE5, 0xFE)
+CLUSTER_ID = 0x114
+
+
+# ------------------------------------------------------------------ what is playing (iAP2 0x5001)
+def params(data):
+    """[(id, bytes)] of an iAP2 parameter block; stops at anything malformed."""
+    b, i, out = bytearray(data), 0, []
+    while i + 4 <= len(b):
+        n = (b[i] << 8) | b[i + 1]
+        if n < 4 or i + n > len(b):
+            break
+        out.append(((b[i + 2] << 8) | b[i + 3], bytes(b[i + 4:i + n])))
+        i += n
+    return out
+
+
+def start_body():
+    """StartNowPlayingUpdates (0x5000): the attributes wanted, each as an empty parameter. An empty request is
+    ignored by iOS. Item: title 1, duration 4, album 6, artist 12. Playback: status 0, elapsed 1, app 7."""
+    def p(pid, body=()):
+        n = 4 + len(body)
+        return [n >> 8, n & 0xFF, pid >> 8, pid & 0xFF] + list(body)
+    item, play = [], []
+    for i in (1, 4, 6, 12):
+        item += p(i)
+    for i in (0, 1, 7):
+        play += p(i)
+    return p(0, item) + p(1, play)
+
+
+def _text(raw):
+    return bytes(bytearray(raw)).split(b'\x00')[0].decode('utf-8', 'replace')
+
+
+class NowPlaying(object):
+    """The updates are deltas: what is not in a message has not changed."""
+
+    def __init__(self):
+        self.title = self.artist = self.album = self.app = u''
+        self.status = None               # 0 stopped, 1 playing, 2 paused
+        self.updates = 0
+
+    def feed(self, plist):
+        """plist: [(id, [bytes])] as x6's parser gives it. True when the title or the artist changed."""
+        self.updates += 1
+        old = (self.title, self.artist)
+        for gid, data in plist:
+            for pid, v in params(data):
+                if gid == 0 and pid == 1:
+                    self.title = _text(v)
+                elif gid == 0 and pid == 6:
+                    self.album = _text(v)
+                elif gid == 0 and pid == 12:
+                    self.artist = _text(v)
+                elif gid == 1 and pid == 0 and v:
+                    self.status = bytearray(v)[0]
+                elif gid == 1 and pid == 7:
+                    self.app = _text(v)
+        return old != (self.title, self.artist)
+
+
+def _clean(s):
+    """One line the cluster can draw: no control characters, no emoji (surrogates, private use), single spaces."""
+    out = []
+    for ch in s:
+        o = ord(ch)
+        if o < 0x20 or 0x7F <= o < 0xA0 or 0x200B <= o <= 0x200F or 0xFE00 <= o <= 0xFE0F:
+            ch = u' ' if o < 0x20 else u''
+        elif 0xD800 <= o <= 0xF8FF or o > 0xFFFF:
+            ch = u''
+        out.append(ch)
+    return u' '.join(u''.join(out).split())
+
+
+def song_line(title, artist):
+    t, a = _clean(title or u''), _clean(artist or u'')
+    return u' \u00b7 '.join([x for x in (t, a) if x])
+
+
+class Scroller(object):
+    """Old-school MP3 player: up to 32 characters stand still; a longer line stands HOLD_S, then moves STEP
+    characters every EVERY_S, twice around, and rests on its start. step(now) -> the text to send, or None."""
+    WIDTH, HOLD_S, EVERY_S, STEP, PASSES, GAP = 32, 3.0, 1.0, 3, 2, u'   '
+
+    def __init__(self):
+        self.line = None
+        self.next_at = None
+        self.pos = self.done = 0
+
+    def set(self, line, now):
+        if line == self.line:
+            return
+        self.line, self.pos, self.done, self.next_at = line, 0, 0, now
+
+    def clear(self):
+        self.line = self.next_at = None
+
+    def step(self, now):
+        if self.next_at is None or now < self.next_at:
+            return None
+        loop = self.line + self.GAP
+        out = (loop * (1 + self.WIDTH // len(loop) + 1))[self.pos:self.pos + self.WIDTH]
+        if len(self.line) <= self.WIDTH:
+            self.next_at = None
+            return self.line
+        if self.pos == 0:
+            self.done += 1
+            self.next_at = None if self.done > self.PASSES else now + self.HOLD_S
+        else:
+            self.next_at = now + self.EVERY_S
+        self.pos = 0 if self.pos + self.STEP >= len(loop) else self.pos + self.STEP
+        return out
+
+
+def state_frame(op=0x07):
+    """The Jukebox's 0x114 for the cluster with nothing but the state (ExternalNotifier::SendClusterData_OpStateOnly):
+    state 7 bits, tuner area 7, preset 1F, track FFFF, time 3F:7F:3F, frequency 0, disc F."""
+    return bytes(bytearray([op & 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xE0, 0x0F]))
+
+
+# ------------------------------------------------------------------ the factory's MICOM log
+class SourceLog(object):
+    """New '01 10 SRC MUTE' (main source) and '01 12 CH ON' (mixed channel) lines of the car's log. Our own
+    calls are logged by the same process, so they come back here too."""
+    LINE = re.compile(r'MMus\[\d+\]:.*MW to Micom\(6\) ?: ?01 (10|12) 00 02 ([0-9a-fA-F]{2}) ([0-9a-fA-F]{2})')
+
+    def __init__(self, path=CAR_LOG, back=2 * 1024 * 1024):
+        self.path, self.back = path, back
+        self.pos = None
+        self.ino = None
+        self.rest = b''
+
+    def _read(self, at):
+        f = open(self.path, 'rb')
+        try:
+            f.seek(at)
+            d = f.read(4 * 1024 * 1024)
+            self.pos = f.tell()
+            return d
+        finally:
+            f.close()
+
+    def _parse(self, data):
+        out = []
+        for line in data.split(b'\n'):
+            if b'MMus' in line and b' 01 1' in line:
+                m = self.LINE.search(line.decode('ascii', 'replace'))
+                if m:
+                    out.append(('main' if m.group(1) == '10' else 'mix', int(m.group(2), 16), int(m.group(3), 16)))
+        return out
+
+    def start(self):
+        """Look back from the end -> the car's newest real source (src, mute), or None."""
+        self.rest = b''
+        try:
+            st = os.stat(self.path)
+            self.ino = st.st_ino
+            ev = self._parse(self._read(max(0, st.st_size - self.back)))
+        except (IOError, OSError):
+            self.pos = None
+            return None
+        for k, src, mute in reversed(ev):
+            if k == 'main' and src != OURS and src not in TRANSIENT and src != 0xFF:
+                return (src, mute)
+        return None
+
+    def poll(self):
+        """[(kind, byte, byte)] since the last call."""
+        try:
+            st = os.stat(self.path)
+            if self.pos is None or st.st_ino != self.ino or st.st_size < self.pos:
+                self.ino, self.pos, self.rest = st.st_ino, 0, b''     # rotated: from its start
+            if st.st_size == self.pos:
+                return []
+            d = self.rest + self._read(self.pos)
+        except (IOError, OSError):
+            return []
+        cut = d.rfind(b'\n') + 1
+        self.rest = d[cut:][-4096:]
+        return self._parse(d[:cut])
+
+
+# ------------------------------------------------------------------ helper processes
+class LineProc(object):
+    """A helper fed and read by lines. start() may fail: then put() is False and CarPlay goes on without it."""
+
+    def __init__(self, name, cmd, env=None, on_line=None, log=None, errlog=None):
+        self.name, self.cmd, self.env = name, cmd, env
+        self.on_line = on_line or (lambda s: None)
+        self.log = log or (lambda s: None)
+        self.errlog = errlog
+        self.p = None
+
+    def start(self):
+        import subprocess
+        try:
+            err = open(self.errlog, 'ab') if self.errlog else open(os.devnull, 'wb')
+            self.p = subprocess.Popen(self.cmd, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=err, close_fds=True)
+            err.close()
+            # the end of its stdin is how it learns that CarPlay is gone: no other child may hold a copy
+            # (Python 2.6 children inherit every descriptor)
+            import fcntl
+            for f in (self.p.stdin, self.p.stdout):
+                fcntl.fcntl(f, fcntl.F_SETFD, fcntl.fcntl(f, fcntl.F_GETFD) | fcntl.FD_CLOEXEC)
+        except Exception as e:
+            self.p = None
+            self.log('music: %s did not start: %r' % (self.name, e))
+            return False
+        t = threading.Thread(target=self._reader, args=(self.p,))
+        t.daemon = True
+        t.start()
+        return True
+
+    def _reader(self, p):
+        try:
+            for line in iter(p.stdout.readline, b''):
+                self.on_line(line.decode('utf-8', 'replace').strip())
+        except Exception as e:
+            self.log('music: %s reader: %r' % (self.name, e))
+        self.on_line('gone')
+
+    def alive(self):
+        return self.p is not None and self.p.poll() is None
+
+    def put(self, line):
+        if not self.alive():
+            return False
+        try:
+            self.p.stdin.write((line + '\n').encode('ascii'))
+            self.p.stdin.flush()
+            return True
+        except Exception:
+            return False
+
+    def close(self, wait=4.0):
+        p, self.p = self.p, None
+        if p is None:
+            return
+        try:
+            p.stdin.close()
+        except Exception:
+            pass
+        end = time.time() + wait
+        while p.poll() is None and time.time() < end:
+            time.sleep(0.02)
+        if p.poll() is None:
+            try:
+                p.kill()
+            except Exception:
+                pass
+
+
+def snd_command(python=None, script=None, address=None):
+    """(argv, env) of cp_snd.py: as meego when we are root. None: no session bus."""
+    python = python or sys.executable or 'python'
+    script = script or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cp_snd.py')
+    addr = address or cp_tp.find_bus_address()
+    if not cp_tp.safe_address(addr):
+        return None
+    if hasattr(os, 'getuid') and os.getuid() == 0:
+        return ['su', 'meego', '-c', "DBUS_SESSION_BUS_ADDRESS='%s' exec %s %s serve" % (addr, python, script)], None
+    env = dict(os.environ)
+    env['DBUS_SESSION_BUS_ADDRESS'] = addr
+    return [python, script, 'serve'], env
+
+
+# ------------------------------------------------------------------ the relay
+class Relay(object):
+    """snd / audio: LineProc-like (start, put, close, alive). source: SourceLog-like. pause: callable, presses
+    Pause on the phone. can: CanSocket-like or None. The owner calls tick() about 10 times a second."""
+    CLAIM_S = 0.3                        # after the switch, before the first sound
+    REASSERT_S = 0.5                     # after VR closed, before the source is taken back
+    MIX_CLOSED_S = 1.5
+    RETRY_S = (1.0, 2.0, 4.0)
+    FIGHTS = 6                           # taken back at most so often a minute, then the car wins
+    REARM_S = 3.0                        # silence that proves the phone took the pause
+    SETTLE_S = 0.4                       # title and artist may come in two messages
+
+    def __init__(self, snd, audio, source, pause=None, can=None, log=None, clock=time.time,
+                 hold_s=15.0, sound=True, title=True):
+        self.snd, self.audio, self.source, self.can = snd, audio, source, can
+        self.pause = pause or (lambda: None)
+        self.log_out = log or (lambda s: None)
+        self.clock = clock
+        self.hold_s = hold_s
+        self.sound, self.title = sound, title
+        self.lock = threading.RLock()
+        self.port_cv = threading.Condition(self.lock)
+        self.events = collections.deque(maxlen=400)
+        self.t0 = clock()
+        self.state = 'idle'              # idle, claim, hold, release, retry
+        self.state_at = self.t0
+        self.base = None                 # the car's own source (src, mute)
+        self.asked_at = None             # the 0x0212 question, when the log has no source
+        self.watching = False
+        self.want = False                # the phone's music makes sound and we do not play it
+        self.told = None                 # the last reason not to play, logged once
+        self.yielded_at = None           # the driver chose another source; until the phone was quiet
+        self.media = False               # a music stream is open
+        self.last_sound = None
+        self.interrupted = False
+        self.mix_open = set()
+        self.mix_closed_at = None
+        self.reassert_at = None
+        self.fights = []
+        self.fails = 0
+        self.ready_at = None
+        self.player = False
+        self.ports = {}
+        self.np = NowPlaying()
+        self.scroll = Scroller()
+        self.line_at = None              # when the song's new line may go out
+        self.text_on = False
+        self.factory_114 = None          # the last cluster state another sender put on the bus
+        self.our_114_at = None
+        self.redo_114_at = None
+        self.stats = {}
+        self.stopped = False
+        self.count = {'claims': 0, 'yields': 0, 'texts': 0, 'errors': 0}
+
+    def log(self, s):
+        self.events.append('%8.2f %s' % (self.clock() - self.t0, s))
+        self.log_out('music: %s' % s)
+
+    def go(self, state):
+        if state != self.state:
+            self.log('%s -> %s' % (self.state, state))
+        self.state, self.state_at = state, self.clock()
+
+    # -- from the receiver
+    @staticmethod
+    def lane(meta):
+        """'media' | 'voice' | None (not ours: Siri and calls, 16 kHz, and anything that is not 48 kHz stereo)."""
+        if meta.get('audioFormat') != PCM_48K_STEREO or meta.get('input'):
+            return None
+        if meta.get('type') == 100 and meta.get('audioType') not in ('speechRecognition', 'telephony'):
+            return 'media'
+        return 'voice' if meta.get('type') == 101 else None
+
+    def open_stream(self, meta, key, timeout=1.0):
+        """The phone sets up an audio stream -> the UDP port cpaudio listens on, or None (the receiver drains
+        it as before). Called in the RTSP thread."""
+        lane = self.lane(meta)
+        self.lock.acquire()
+        try:
+            if lane is None or not self.sound or self.stopped:
+                self.log('stream type %s %s format %s: not played' % (meta.get('type'), meta.get('audioType'),
+                                                                     meta.get('audioFormat')))
+                return None
+            if not self.audio.alive() and not self.audio.start():
+                return None
+            self.ports.pop(lane, None)
+            if not self.audio.put('open %s %s' % (lane, cp_tp.hexs(key))):
+                return None
+            end = time.time() + timeout
+            while lane not in self.ports and time.time() < end:
+                self.port_cv.wait(0.05)
+            port = self.ports.get(lane)
+            self.log('%s stream (type %s, %s): port %s' % (lane, meta.get('type'), meta.get('audioType'), port))
+            if lane == 'media' and port:
+                self.media = True
+                self.last_sound = None
+                self.yielded_at = self.told = None
+                self.fails = 0
+            return port
+        finally:
+            self.lock.release()
+
+    def teardown(self, types=None):
+        """types: the stream types the phone closed, None = all of them."""
+        self.lock.acquire()
+        try:
+            if types is None or 100 in types:
+                self.audio.put('close media')
+                self.media = self.want = False
+            if types is None or 101 in types:
+                self.audio.put('close voice')
+        finally:
+            self.lock.release()
+
+    def command(self, plist):
+        """The phone's /command: duckAudio before a spoken direction, unduckAudio after it."""
+        kind = plist.get('type')
+        if kind not in ('duckAudio', 'unduckAudio'):
+            return
+        p = plist.get('params')
+        p = p if isinstance(p, dict) else plist
+        try:
+            ms = int(p.get('durationMs', 500))
+            db = float(p.get('volume', -14.0))
+        except (TypeError, ValueError):
+            ms, db = 500, -14.0
+        ms = max(10, min(5000, ms))
+        self.audio.put('duck %d %d' % (int(max(-60.0, min(0.0, db)) * 100), ms) if kind == 'duckAudio'
+                       else 'unduck %d' % ms)
+
+    def on_iap2(self, msgid, plist):
+        self.lock.acquire()
+        try:
+            if msgid == 0x5001 and self.np.feed(plist):
+                self.line_at = self.clock() + self.SETTLE_S
+        finally:
+            self.lock.release()
+
+    def set(self, what, on):
+        """The menu's switches. Sound off gives the source back at once; on starts with the next stream."""
+        self.lock.acquire()
+        try:
+            self.log('%s %s' % (what, 'on' if on else 'off'))
+            if what == 'title':
+                self.title = on
+                if not on:
+                    self._text_off()
+                elif self.state == 'hold':
+                    self._text_on()
+            else:
+                self.sound = on
+                if not on and self.state in ('claim', 'hold'):
+                    self._release()
+                elif not on:
+                    self.want = False
+        finally:
+            self.lock.release()
+
+    # -- from the helpers
+    def on_audio(self, line):
+        self.lock.acquire()
+        try:
+            p = line.split()
+            if not p:
+                return
+            now = self.clock()
+            if p[0] == 'st':
+                self.stats = dict([kv.split('=', 1) for kv in p[1:] if '=' in kv])
+                try:
+                    heard = int(self.stats.get('m_heard', '-1'))
+                except ValueError:
+                    heard = -1
+                if heard >= 0:
+                    self.last_sound = now - heard / 1000.0
+                return
+            if p[0] == 'port' and len(p) == 3:
+                self.ports[p[1]] = int(p[2])
+                self.port_cv.notifyAll() if hasattr(self.port_cv, 'notifyAll') else self.port_cv.notify_all()
+                return
+            self.log('cpaudio: %s' % line)
+            if p == ['audible', 'media']:
+                if self.yielded_at is not None and (self.last_sound is None or
+                                                    now - self.last_sound < self.REARM_S):
+                    self.log('the driver chose another source and the phone was not quiet since: not taken')
+                else:
+                    self.yielded_at = None
+                    self.want = True
+                self.last_sound = now
+            elif p == ['player', 'start']:
+                self.player = True
+            elif p == ['player', 'ready']:
+                self.ready_at = now
+            elif p[:2] == ['player', 'end'] or p == ['gone']:
+                ran, self.player, self.ready_at = self.player, False, None
+                # an "end" without a "start" belongs to the player before this one, unless none could be started
+                if self.state == 'hold' and not self.stopped and (ran or p[2:] == ['126'] or p == ['gone']):
+                    self._player_failed(now)
+        finally:
+            self.lock.release()
+
+    def on_snd(self, line):
+        self.lock.acquire()
+        try:
+            p = line.split()
+            if p[:2] != ['ok', 'text']:
+                self.log('cp_snd: %s' % line)
+            if p[:1] == ['last'] and self.base is None and len(p) == 2 and p[1] != 'none':
+                src = int(p[1], 16)
+                if src not in TRANSIENT and src not in (OURS, 0xFF):
+                    self.base = (src, 0)
+            elif p[:1] in (['error'], ['refused']):
+                self.count['errors'] += 1
+                if p[1:2] in (['main'], ['main:']) and self.state == 'claim':
+                    self.want = False            # never play into a source we do not have
+                    self.go('idle')
+            elif p == ['gone'] and self.state in ('claim', 'hold') and not self.stopped:
+                self.go('idle')
+                self.audio.put('play 0')         # it has given the source back on its way out
+                self.want = False
+        finally:
+            self.lock.release()
+
+    # -- the source
+    def _why_not(self, now):
+        """None = the source may be taken; '' = wait; else the reason not to."""
+        if self.base is None:
+            if self.asked_at is None:
+                self.asked_at = now
+                self.snd.put('query')
+                return ''
+            return '' if now - self.asked_at < 2.5 else 'the car\'s source is not known'
+        if self.base[0] in cp_snd.DISC:
+            return 'a disc is the car\'s source'
+        return None
+
+    def _claim(self, now):
+        why = self._why_not(now)
+        if why == '':
+            return
+        if why is None and not self.snd.alive() and not self.snd.start():
+            why = 'no way to switch the source'
+        if why is not None:
+            if why != self.told:
+                self.told = why
+                self.log('not taken: %s' % why)
+            self.want = False
+            return
+        self.snd.put('base 0x%02x %d' % self.base)
+        if not self.snd.put('main 1'):
+            self.want = False
+            return
+        self.count['claims'] += 1
+        self.want = self.interrupted = False
+        self.reassert_at = None
+        self.last_sound = now
+        self.go('claim')
+
+    def _release(self):
+        self.go('release')
+        self._text_off()
+        self.audio.put('play 0')
+        self.want = False
+        self.reassert_at = None
+
+    def _yield(self, now, src, mute):
+        """The driver chose a source: it already plays; stop, forget ours, pause the phone."""
+        self.log('the driver chose source 0x%02x: let go' % src)
+        self.base = (src, mute)
+        self.go('idle')
+        self.snd.put('away')
+        self.audio.put('play 0')
+        self._text_off(replay=False)
+        self.want = self.interrupted = False
+        self.reassert_at = None
+        self.yielded_at = now
+        self.count['yields'] += 1
+        try:
+            self.pause()
+        except Exception as e:
+            self.log('pause: %r' % (e,))
+
+    def _player_failed(self, now):
+        self._text_off()
+        self.snd.put('main 0')
+        if self.fails >= len(self.RETRY_S) or not self.audio.alive():
+            self.log('the player does not run: given up until the next stream')
+            self.want = False
+            self.go('idle')
+            return
+        self.log('the player ended: source given back, again in %.0f s' % self.RETRY_S[self.fails])
+        self.fails += 1
+        self.go('retry')
+
+    def _car(self, kind, a, b, now):
+        """One line of the car's MICOM log."""
+        if kind == 'mix':
+            if b:
+                self.mix_open.add(a)
+            else:
+                self.mix_open.discard(a)
+                self.mix_closed_at = now
+            return
+        if a == OURS or a == 0xFF:
+            return
+        ours = self.state in ('claim', 'hold')
+        if a in TRANSIENT:
+            self.interrupted = ours
+            return
+        if not ours:
+            if self.base is None or self.base[0] != a:
+                self.log('the car\'s source is 0x%02x' % a)
+                if self.state == 'release':
+                    self.snd.put('away')         # chosen while our sound faded out: nothing to give back
+                    self.go('idle')
+            self.base = (a, b)
+            return
+        over = (self.interrupted or bool(self.mix_open) or
+                (self.mix_closed_at is not None and now - self.mix_closed_at < self.MIX_CLOSED_S))
+        if a == self.base[0] and over:
+            self.fights = [t for t in self.fights if now - t < 60.0]
+            if len(self.fights) < self.FIGHTS:
+                self.fights.append(now)
+                self.interrupted = False
+                self.reassert_at = now + self.REASSERT_S
+                return
+            self.log('the car took its source back %d times in a minute' % self.FIGHTS)
+        self._yield(now, a, b)
+
+    # -- the cluster
+    def _text_on(self):
+        line = song_line(self.np.title, self.np.artist)
+        if self.title and line:
+            self.scroll.set(line, self.clock())
+            self._state_frame()
+
+    def _text_off(self, replay=True):
+        self.scroll.clear()
+        self.line_at = self.redo_114_at = None
+        if self.text_on:
+            self.text_on = False
+            self.snd.put('text %s' % cp_tp.hexs(cp_snd.TP_CLEAR))
+        if self.our_114_at is not None:
+            self.our_114_at = None
+            if replay and self.factory_114:
+                self._can_send(self.factory_114)
+
+    def _can_send(self, data):
+        try:
+            return self.can.send(CLUSTER_ID, data)
+        except Exception as e:
+            self.log('can: %r' % (e,))
+            self.can = None
+            return False
+
+    def _state_frame(self):
+        """The cluster's "Jukebox" state goes out only when the factory's own frame is known to go back to."""
+        if self.can is None or self.our_114_at is not None:
+            return
+        if self.factory_114 is None:
+            self.log('no factory cluster state seen yet: the text goes out without the state')
+            return
+        if self._can_send(state_frame()):
+            self.our_114_at = self.clock()
+
+    def _can_rx(self, now):
+        for _ in range(20):
+            f = self.can.recv() if self.can is not None else None
+            if f is None:
+                break
+            if f[0] == CLUSTER_ID and len(f[1]) == 8:
+                if bytes(f[1]) != self.factory_114:
+                    self.factory_114 = bytes(f[1])
+                    self.log('factory cluster state %s' % cp_tp.hexs(f[1]))
+                if self.our_114_at is not None and self.redo_114_at is None:
+                    self.redo_114_at = max(now + 0.5, self.our_114_at + 1.0)
+        if self.redo_114_at is not None and now >= self.redo_114_at:
+            self.redo_114_at = None
+            if self.our_114_at is not None and self._can_send(state_frame()):
+                self.our_114_at = now
+
+    # -- time
+    def tick(self):
+        self.lock.acquire()
+        try:
+            if self.stopped:
+                return
+            now = self.clock()
+            self._can_rx(now)
+            active = self.media or self.want or self.state != 'idle'
+            if active and not self.watching:
+                got = self.source.start()        # nobody read the log since: look back for the car's source
+                if got is not None:
+                    self.base = got
+                else:
+                    self.base = self.asked_at = None
+                    if not self.snd.alive():
+                        self.snd.start()
+                self.mix_open.clear()
+                self.log('the car\'s source: %s' % ('0x%02x' % got[0] if got else 'not in its log'))
+            elif active:
+                for kind, a, b in self.source.poll():
+                    self._car(kind, a, b, now)
+            self.watching = active
+            s = self.state
+            if s == 'idle' and self.want and self.sound:
+                self._claim(now)
+            elif s == 'claim' and now - self.state_at >= self.CLAIM_S:
+                self.go('hold')
+                self._text_on()
+                self.audio.put('play 1')
+            elif s == 'retry' and now - self.state_at >= self.RETRY_S[self.fails - 1]:
+                self.go('idle')
+                self.want = self.sound and self.media
+            elif s == 'release' and (not self.player or now - self.state_at > 2.0):
+                self.snd.put('main 0')
+                self.go('idle')
+            elif s == 'hold':
+                if self.reassert_at is not None and now >= self.reassert_at:
+                    self.reassert_at = None
+                    self.log('the car is done talking: source taken back')
+                    self.snd.put('main 1')
+                if self.ready_at is not None and now - self.ready_at > 10.0:
+                    self.fails = 0
+                if self.last_sound is not None and now - self.last_sound > self.hold_s:
+                    self.log('no music for %.0f s' % self.hold_s)
+                    self._release()
+                else:
+                    self._song(now)
+        finally:
+            self.lock.release()
+
+    def _song(self, now):
+        if self.line_at is not None and now >= self.line_at:
+            self.line_at = None
+            self._text_on()
+        if self.mix_open or not self.title:
+            return                               # the car talks (VR, call): the text waits
+        t = self.scroll.step(now)
+        if t is not None and self.snd.put('text %s' % cp_tp.hexs(cp_snd.tp_line(t))):
+            self.text_on = True
+            self.count['texts'] += 1
+
+    def summary(self):
+        return 'music: claims %(claims)d yields %(yields)d texts %(texts)d errors %(errors)d' % self.count + \
+            ' now-playing %d' % self.np.updates
+
+    def stop(self, dump=None):
+        """The end of the session: sound off first, then the source back (cp_snd does it at its stdin's end)."""
+        self.lock.acquire()
+        try:
+            if self.stopped:
+                return
+            if self.state == 'hold':
+                self._text_off()
+            self.stopped = True
+            self.log(self.summary())
+            self.log('last stats: %s' % ' '.join(['%s=%s' % kv for kv in sorted(self.stats.items())]))
+        finally:
+            self.lock.release()
+        self.audio.close(3.0)
+        self.snd.close(5.0)
+        if self.can is not None:
+            try:
+                self.can.close()
+            except Exception:
+                pass
+        if dump:
+            try:                                 # one small file, replaced each time; no song names in it
+                f = open(dump + '.new', 'w')
+                f.write('\n'.join(self.events) + '\n')
+                f.close()
+                os.rename(dump + '.new', dump)
+            except (IOError, OSError):
+                pass
+
+
+def make(cpaudio, dev='hw:0,1', pause=None, can=None, log=None, hold_s=15.0, title=True, outdir=None,
+         snd_cmd=None, player=None, source=None):
+    """The relay with its real helpers and a timer thread; None when it cannot work here."""
+    log = log or (lambda s: None)
+    cmd = snd_cmd or snd_command()
+    if cmd is None or not cpaudio or not os.path.exists(cpaudio):
+        log('music: off: %s' % ('no session bus address' if cmd is None else 'no cpaudio'))
+        return None
+    box = []
+    snd = LineProc('cp_snd', cmd[0], cmd[1], lambda s: box[0].on_snd(s), log)
+    audio = LineProc('cpaudio', [cpaudio, '--player', player or PLAYER % dev], None, lambda s: box[0].on_audio(s),
+                     log, os.path.join(outdir, 'cpaudio.err') if outdir else None)
+    r = Relay(snd, audio, source or SourceLog(), pause, can, log, hold_s=hold_s, title=title)
+    box.append(r)
+
+    def run():
+        while not r.stopped:
+            try:
+                r.tick()
+            except Exception as e:
+                r.log('tick: %r' % (e,))
+            time.sleep(0.1)
+    t = threading.Thread(target=run)
+    t.daemon = True
+    t.start()
+    return r

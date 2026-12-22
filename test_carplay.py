@@ -323,8 +323,13 @@ def test_port_pure():
           'update_config_text keeps comments and appends missing keys: %r' % (upd,))
     check(aj.get('menu_item') == {'id': 'hud-clear', 'label': 'Clear navi arrow'},
           'app.json: MENU item Clear navi arrow (launcher 1.5.0)')
-    check([it['id'] for it in aj.get('menu_items', [])] == ['hud-clear', 'ride-out', 'on-plug', 'warm-boot'],
-          'app.json: menu_items lists hud-clear and the 3 toggles')
+    check([it['id'] for it in aj.get('menu_items', [])] == ['hud-clear', 'ride-out', 'on-plug', 'warm-boot', 'music',
+                                                              'music-title'],
+          'app.json: menu_items lists hud-clear and the 5 toggles (6 = the launcher\'s most)')
+    check([it['label'] for it in aj['menu_items'][1:]] == [P.menu_toggle_label(m, P.CONFIG[k][0] == 1)
+                                                           for m, k, _ in P.MENU_TOGGLES],
+          'app.json: the labels say the defaults')
+    check(P.CONFIG['MUSIC'][0] == 0, 'music through the car stays off until the car has proven it')
     check(all([len(P.menu_toggle_label(mid, v)) <= 30 for mid, _, _ in P.MENU_TOGGLES for v in (True, False)]),
           'app.json: all toggle menu labels fit within 30 chars')
     check("'HUD_DUMP': self.data_dir or ''" in src_e, 'engine: the relay dumps into Documents/carplay')

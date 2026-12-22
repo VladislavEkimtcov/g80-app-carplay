@@ -42,7 +42,7 @@ chmod 755 "$OUT/bin/carplay" "$OUT/bin/cp_root.sh" "$OUT/bin/carplay-service"
 bash -n "$OUT/bin/cp_root.sh"; sh -n "$OUT/bin/carplay"; sh -n "$OUT/bin/carplay-service"
 
 # python: app + vendored receiver chain + g80guide from G80_PLATFORM
-cp "$D"/cp_proto.py "$D"/cp_app.py "$D"/cp_engine.py "$D"/cp_view.py "$D"/cp_hud.py "$D"/cp_tp.py "$D"/cp_service.py "$D"/cp_warm.py "$D"/cp_prime.py "$OUT/lib/"
+cp "$D"/cp_proto.py "$D"/cp_app.py "$D"/cp_engine.py "$D"/cp_view.py "$D"/cp_hud.py "$D"/cp_tp.py "$D"/cp_snd.py "$D"/cp_music.py "$D"/cp_service.py "$D"/cp_warm.py "$D"/cp_prime.py "$OUT/lib/"
 cp "$GUIDE/x15_common.py" "$GUIDE/x15_guide.py" "$OUT/lib/"
 cp "$LIB/x15_live.py" "$LIB/x15_view.py" "$LIB/x14_live.py" \
    "$LIB/x8_receiver.py" "$LIB/cp_crypto.py" "$LIB/bplist.py" \
@@ -50,7 +50,7 @@ cp "$LIB/x15_live.py" "$LIB/x15_view.py" "$LIB/x14_live.py" \
    "$LIB/osd.py" "$LIB/iap2auth.py" \
    "$LIB/g80usb.py" "$LIB/mdns.py" "$LIB/roleswitch.py" "$LIB/ucs.py" \
    "$LIB/dcard.py" "$LIB/xraise.py" "$OUT/lib/"
-python3 "$GUIDE/py26_lint.py" "$D"/cp_proto.py "$D"/cp_app.py "$D"/cp_engine.py "$D"/cp_view.py "$D"/cp_hud.py "$D"/cp_tp.py "$D"/cp_service.py "$D"/cp_warm.py "$D"/cp_prime.py | tail -1 \
+python3 "$GUIDE/py26_lint.py" "$D"/cp_proto.py "$D"/cp_app.py "$D"/cp_engine.py "$D"/cp_view.py "$D"/cp_hud.py "$D"/cp_tp.py "$D"/cp_snd.py "$D"/cp_music.py "$D"/cp_service.py "$D"/cp_warm.py "$D"/cp_prime.py | tail -1 \
     | grep -q 'py26_lint PASS' || { echo "py26_lint failed on carplay" >&2; exit 1; }
 (cd "$OUT/lib" && python3 x8_receiver.py selftest) | tail -1 | grep -q 'x8_receiver SELFTEST PASS' \
     || { echo "x8 selftest failed" >&2; exit 1; }
@@ -60,12 +60,16 @@ clang -target i686-linux-gnu -march=i686 -O2 -fPIC -ffreestanding -fno-stack-pro
       -c -o "$OUT/obj/cpchacha.o" "$LIB/cpchacha.c"
 clang --target=i686-linux-gnu --sysroot="$G80_R" -march=i686 -O2 -fPIC -fno-stack-protector -Wall -Wextra -Werror \
       -Wa,-mrelax-relocations=no -c -o "$OUT/obj/cpstream.o" "$LIB/cpstream.c"
+clang --target=i686-linux-gnu --sysroot="$G80_R" -march=i686 -O2 -fPIC -fno-stack-protector -Wall -Wextra -Werror \
+      -Wa,-mrelax-relocations=no -c -o "$OUT/obj/cpaudio.o" "$LIB/cpaudio.c"
 "$G80_LLD" -m elf_i386 -shared --build-id=sha1 -z noexecstack -soname libcpchacha.so \
       -o "$OUT/lib/libcpchacha.so" "$OUT/obj/cpchacha.o"
 "$G80_LLVM/llvm-readelf" --dyn-syms "$OUT/lib/libcpchacha.so" | grep -q ' cp_version$' \
     || { echo "libcpchacha.so does not export cp_version" >&2; exit 1; }
 xlink "$OUT/lib/cpstream" "$OUT/obj/cpstream.o" "$OUT/obj/cpchacha.o" -- pthread
+xlink "$OUT/lib/cpaudio" "$OUT/obj/cpaudio.o" "$OUT/obj/cpchacha.o" -- pthread rt
 cp "$OUT/obj/cpchacha.o" "$OUT/lib/cpchacha.obj"
+cp "$OUT/obj/cpaudio.o" "$OUT/lib/cpaudio.obj"
 cp "$OUT/obj/cpstream.o" "$OUT/lib/cpstream.obj"
 rm -rf "$OUT/obj" "$OUT/lib/__pycache__"
 
@@ -88,5 +92,6 @@ if [ "${G80_CARPLAY_SIM:-0}" = 1 ]; then
     printf '\n# emulator build: simulated phone (G80_CARPLAY_SIM=1); never on the car\nSIMULATE=1\n' >> "$OUT/data/config.txt"
     echo "SIMULATE build: emulator only"
 fi
+echo "NEEDED cpaudio: $(elf_needed "$OUT/lib/cpaudio" | tr '\n' ' ')"
 echo "NEEDED cpstream: $(elf_needed "$OUT/lib/cpstream" | tr '\n' ' ')"
 echo "target: $OUT ($(du -sk "$OUT" | cut -f1) KB)"

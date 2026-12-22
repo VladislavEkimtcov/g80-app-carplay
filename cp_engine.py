@@ -1290,7 +1290,9 @@ class Engine(object):
                'NATIVE_QUEUE': self.cfg['NATIVE_QUEUE'], 'NATIVE_AUD': self.cfg['NATIVE_AUD'], 'MAX_FPS': self.cfg['MAX_FPS'],
                'PREWARM_SECS': self.cfg['PREWARM_SECS'], 'PREWARM_PICS': self.cfg['PREWARM_PICS'],
                'PARK': self.cfg['PARK'], 'PARK_MAX': self.cfg['PARK_MAX'], 'PIC_COUNT': self.cfg['PIC_COUNT'],
-               'LIB': '-', 'CPSTREAM': '-',
+               'LIB': '-', 'CPSTREAM': '-', 'CPAUDIO': '-',
+               'MUSIC': self.cfg['MUSIC'], 'MUSIC_TITLE': self.cfg['MUSIC_TITLE'],
+               'MUSIC_DEV': self.cfg['MUSIC_DEV'], 'MUSIC_HOLD': self.cfg['MUSIC_HOLD'],
                'HUD': self.cfg['HUD'], 'HUD_METRIC': self.cfg['HUD_METRIC'], 'HUD_DUMP': self.data_dir or '',
                'HUD_PROFILE': os.pathsep.join([os.path.join(self.ship, 'hud_profile.txt'),
                                                os.path.join(self.data_dir or self.ship, 'hud_profile.txt')])}
@@ -1338,6 +1340,15 @@ class Engine(object):
                     cand = '-'
             stream = cand
         self.env['X15_LIB'], self.env['X15_CPSTREAM'] = lib, stream
+        cand = find_file('cpaudio')              # the music mixer (section 11): no Python fallback
+        if not (os.path.exists(cand) and self.run_quiet([cand, '--version']) == 0):
+            cand = os.path.join(self.run_dir, 'cpaudio')
+            objs = [find_file('cpaudio.obj'), find_file('cpchacha.obj')]
+            if not (all([os.path.exists(o) for o in objs]) and
+                    self.run_quiet(['gcc', '-o', cand] + objs + ['-lpthread', '-lrt']) == 0 and
+                    self.run_quiet([cand, '--version']) == 0):
+                cand = '-'
+        self.env['X15_CPAUDIO'] = cand
         self.log('native decrypt %s, data plane %s' % (lib, stream))
 
     def run_quiet(self, cmd, timeout=20.0):
@@ -1579,6 +1590,9 @@ class Engine(object):
             self.cfg[key] = val
             if key == 'RIDE_OUT':
                 self.env['X15_RIDE_OUT'] = str(val)
+            elif key in ('MUSIC', 'MUSIC_TITLE'):    # live, and for the next receiver
+                self.env['X15_' + key] = str(val)
+                self.udp_key('M %s %d' % ('sound' if key == 'MUSIC' else 'title', val))
             self.log('setting: %s=%d' % (key, val))
         elif c in ('jog', 'media', 'knob-btn', 'knob-tilt'):
             line = P.receiver_key_line(cmd)

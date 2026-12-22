@@ -39,6 +39,9 @@ apps/carplay/cp_service.py  the service (§10): started by the launcher at boot,
 apps/carplay/cp_warm.py     out-of-sight MSVDX prewarmer (§10): hidden window at y=720 until CarPlay starts
 apps/carplay/carplay_service.sh -> bin/carplay-service
 apps/carplay/cp_tp.py       the next street on the HUD: CAN-TP F0 via the micom manager's D-Bus call, run as meego
+apps/carplay/cp_music.py    music on the car's speakers (§11): source, song line, helpers; host-tested
+apps/carplay/cp_snd.py      its hand on the session bus, run as meego: main source, Jukebox text
+apps/carplay/lib/cpaudio.c  its mixer: decrypts the phone's audio, mixes directions over music, feeds aplay
 apps/carplay/hud_profile.txt HUD frame profile (kinds, approach, units) -> data/hud_profile.txt
 apps/carplay/cp_root.sh     root helper run through the sudoers route (§4.1)
 apps/carplay/config.txt     defaults -> data/config.txt
@@ -181,7 +184,7 @@ carplay.log lines: `ride out n (<why>)`, `re-acquire n: ...`, `picture back x s 
 |---|---|---|
 | HOME, MAP, climate / app keys, volume, mode, steering wheel | evdev listen / pass-through tricks | UISM's own: Apps goes to the background, the app gets `bg` (and `N reset` releases any held knob state), the picture stops, the phone stays connected |
 | BACK (press / release) | minimize | with `JOG=knob` (default), while the picture is up (state `live`): `back-handled` and CarPlay **`AC Back`** (`N back 1`/`0` on knob HID uuid `3`); on the plug-in / connecting / ended / error screens BACK parks (the phone has nothing to go back in; the release is still forwarded so no AC Back stays held). With `JOG=none` or `swipe`: `back-handled` and `park` (fallback). A held BACK does nothing more (the `long` status never came from UISM on the car; removed 2026-12-12) |
-| MENU | swallowed | the launcher's app menu (spec 30 §5.2, launcher 1.7.0 `menu_items`; CarPlay never sees the key): **Back to CarPlay** / **Minimize** (= park) / **Clear navi arrow** (`menu hud-clear` → engine `hud-clear` → receiver key line `H clear`, docs/43 §4.1k; then back to CarPlay) / **Bad cable guard: On/Off** (`menu ride-out`, toggles `RIDE_OUT`, stays in menu) / **Auto-start on plug: On/Off** (`menu on-plug`, toggles `CARPLAY_ON_PLUG`, stays in menu) / **Prewarm at boot: On/Off** (`menu warm-boot`, toggles `WARM_AT_BOOT`, stays in menu) / **Stop CarPlay** (the launcher's `quit`: session torn down, app exits). Toggles write `Documents/carplay/config.txt` atomically and push live `menu-label` updates plus `set <KEY> <0|1>` to the engine; `"menu_item"` stays in `app.json` for older launchers |
+| MENU | swallowed | the launcher's app menu (spec 30 §5.2, launcher 1.7.0 `menu_items`; CarPlay never sees the key): **Back to CarPlay** / **Minimize** (= park) / **Clear navi arrow** (`menu hud-clear` → engine `hud-clear` → receiver key line `H clear`, docs/43 §4.1k; then back to CarPlay) / **Bad cable guard: On/Off** (`menu ride-out`, toggles `RIDE_OUT`, stays in menu) / **Auto-start on plug: On/Off** (`menu on-plug`, toggles `CARPLAY_ON_PLUG`, stays in menu) / **Prewarm at boot: On/Off** (`menu warm-boot`, toggles `WARM_AT_BOOT`, stays in menu) / **Music on car speakers: On/Off** (`menu music`) / **Song on the cluster: On/Off** (`menu music-title`, §11) / **Stop CarPlay** (the launcher's `quit`: session torn down, app exits). Toggles write `Documents/carplay/config.txt` atomically and push live `menu-label` updates plus `set <KEY> <0|1>` to the engine; `"menu_item"` stays in `app.json` for older launchers |
 | jog / tune spin | grabbed while the picture shows | to the phone (`J n`; `JOG=knob` sends wheel delta + rest on uuid `3`, `JOG=swipe` sends a swipe, `JOG=none` counts only) |
 | SEEK +/- | media keys | `K next/prev` (UISM did not deliver them to app 25 in M0; kept for when it does) |
 | push / tunepush, tilts (incl. diagonals) | swallowed | with `JOG=knob` (default): `push`/`tunepush` → knob Select (`N select 1`/`0`), tilts → 4-way nudge (`T x y`, `±127` for 80 ms then rest, matching Durak's diagonal mapping). With `JOG=none`/`swipe`: swallowed |
@@ -232,6 +235,7 @@ to `Documents/carplay/unit/` (temporary diagnostics).
 executed): PREWARM, PREWARM_SECS, PREWARM_PICS, PREWARM_SETTLE, OVERLAP, PLUG_SETTLE, DECODER, VIDEO_MAP, PHONE_H, JOG (`knob` default: 3rd HID device uuid `3` with `primaryInputDevice=1`, Multi-axis Controller descriptor from `steelbrain/carplay` MIT, `BACK` → `AC Back`, spin/push/tilts → knob; `swipe` / `none`: exact 2-device `/info` rollback, `BACK` parks), JOG_AXIS, LINK_GRACE,
 PHONE_SILENT_WARN, PHONE_SILENT_EXIT, NATIVE, NATIVE_QUEUE, NATIVE_AUD, MAX_FPS, AUTO_FG, REPORT, LOG_SECS, SIMULATE, HUD,
 RIDE_OUT, RIDE_OUT_SECS (the bad cable guard, §4.5; default on, 20 s),
+MUSIC, MUSIC_TITLE, MUSIC_DEV, MUSIC_HOLD (§11; MUSIC default off),
 CARPLAY_ON_PLUG, WARM_AT_BOOT (read by the service, §10; both default on since 1.3.0),
 HUD_METRIC (HUD=1: the receiver subscribes to the phone's route guidance and relays the turn arrow to the
 HUD/cluster over can0, docs/43; default 1 since 2026-12-11, the car's HUD drew the relay's frames, docs/43 §4.1i; `data/hud_profile.txt`, a
@@ -405,3 +409,46 @@ The prime never switches the port and never talks to a phone. It writes nothing 
 Its status is in `stage/prime.txt`, and its result line goes to `service.log`
 (`boot prime ended (...): state=done port=ready chip_cert=... native_lib=...`).
 
+## 11. Music on the car's speakers (1.4.0, 2026-12-21; host-tested, not yet run on the car)
+
+**Off by default** (`MUSIC=0`; MENU → `Music on car speakers`) until the car has proven it. What is known from the
+car: a tone on `hw:0,1` with main source `0x61` (Jukebox, S/PDIF) was heard cleanly, 2 of 2 runs (Excursion 27).
+What is not: the phone's own `media` stream (no log of ours holds one), playing for longer than 5 s, the text.
+
+```
+iPhone ── type 100 media / 101 voice, RTP over UDP ──► lib/cpaudio ──► aplay ──► hw:0,1 ──► amplifier
+       ── /command duckAudio, unduckAudio ───────────► (decrypt, mix, duck, S16_LE 48 kHz)
+       ── iAP2 0x5001 NowPlayingUpdate ──► cp_music.Relay (in the receiver, root)
+                                              │ lines: base, main, away, text, query
+                                              ▼
+                                           cp_snd.py (meego, session bus) ──► MICOM 0x0110 source, TP 0x4E2 text
+```
+
+* **cpaudio** owns the UDP ports (the sound never enters Python). Two lanes, 80 ms of buffer each, lost packets become
+  silence, one frame is dropped or doubled when the phone's clock and the car's drift apart. Directions are mixed over
+  the music, which goes down as the phone says (-14 dB in 0.5 s) and comes back by itself 10 s after the last word if
+  the phone forgets. It reports `audible media`; it never plays unasked.
+* **Taking the source.** On `audible media`: the car's own source is read from the MICOM lines of
+  `/log_data/log/log.log` (`01 10 <src> <mute>`), else asked with `0x0212`. Not known, or a disc (`0x20`-`0x23`): not
+  taken, no sound, the reason logged. Then `0x0110 61 00`, 0.3 s, sound.
+* **Giving it back:** after `MUSIC_HOLD` (15 s) without sound, when switched off, at the session's end, and by
+  `cp_snd.py` alone when its input closes (the receiver crashed or was killed).
+* **The driver wins.** Another `0x0110` from the car: stop, give nothing back (the new source already plays), press
+  Pause on the phone. The phone's music takes the source again only after 3 s of quiet or with a new stream.
+* **VR, Siri and traffic are not the driver choosing:** the car re-sends its own source when they close (Excursion 27).
+  Within 1.5 s of a closing `0x0112`, or after a mute or a transient source, ours is taken back after 0.5 s; at most
+  6 times a minute, then the car keeps it.
+* **A busy or missing device:** the source is given back, 3 more tries (1, 2, 4 s), then not until the next stream.
+* **Directions alone** (radio playing) are not played: step 2 of the plan. Siri and calls are not taken.
+* **The song** (`MUSIC_TITLE=1`): `Title · Artist` as the factory Jukebox sends it (`04 E2 <len> <UTF-16LE>`). Up to 32
+  characters stand still; longer lines stand 3 s, then move 3 characters a second, twice around, and rest on the
+  start. Not while the car talks. Cleared with `04 E2 02 00 00`. The cluster's Jukebox state (`0x114`, `07 FF FF FF FF
+  FF E0 0F`) is sent only when the factory's own frame was seen on can0, so that it can be put back.
+* `Documents/carplay/music_last.txt`: the last session's events (sources, streams, counts; no song names).
+
+Known gaps: with MUSIC switched on during a session, sound starts with the phone's next stream and the song appears
+from the next session on (the phone is asked for it when it connects). When the driver presses the button of the source
+that the car thinks is still playing, the factory may send nothing at all; then the way back is Pause on the phone.
+
+Tests: `test_cp_music.py` (the relay against a scripted car, `cp_snd.py`'s allow-list, `cpaudio` with real encrypted
+packets into a real-time stand-in for `aplay`: level, byte order, ducking, losses; SETUP on the real receiver).

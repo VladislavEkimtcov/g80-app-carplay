@@ -56,6 +56,10 @@ STOP_REQUESTED = None  # callable() -> bool; excursion 15 ends the session early
 # RouteGuidanceManeuverInformation (0x5202) to it as (msgid, [(param id, [bytes])]), and calls it once
 # with ('end', []) when the session ends. It must not block; its exceptions are logged and swallowed.
 ROUTE_GUIDANCE = None
+# What is playing (cp_music.py): a callable(msgid, plist) for NowPlayingUpdate (0x5001), and the body of the
+# StartNowPlayingUpdates (0x5000) that asks for it. None (default) = nothing is asked.
+NOW_PLAYING = None
+NOW_PLAYING_BODY = None
 ROUTE_COMPONENT = 42         # = the RouteGuidanceDisplayComponent id of identification() parameter 30
 
 
@@ -376,6 +380,10 @@ def iap2_session(tr, chip, cert, seconds, state, on_identified=None):
                 L.send_msg(0x5200, start_route_guidance_body())
                 state['route_guidance'] = 'requested'
                 replied = True
+            if NOW_PLAYING is not None and NOW_PLAYING_BODY and tries.get('variant') == 'full':
+                L.send_msg(0x5000, NOW_PLAYING_BODY)
+                state['now_playing'] = 'requested'
+                replied = True
         elif msgid == 0x1D03:
             bad = ['%d' % k for k, _v in plist]
             A.log('IdentificationRejected, parameters named: %s raw %s' % (bad, A.hx(p[9:-1])))
@@ -397,6 +405,12 @@ def iap2_session(tr, chip, cert, seconds, state, on_identified=None):
         elif msgid in (0x5201, 0x5202) and ROUTE_GUIDANCE is not None:
             state['route_guidance'] = 'updates'
             _route_hook(msgid, plist)
+        elif msgid == 0x5001 and NOW_PLAYING is not None:
+            state['now_playing'] = 'updates'
+            try:
+                NOW_PLAYING(msgid, plist)
+            except Exception as e:
+                A.log('now playing hook error: %r' % (e,))
         if not replied:
             L.ack()
     if ROUTE_GUIDANCE is not None:
@@ -808,6 +822,10 @@ class _MockPhone(object):
                 else:
                     self._push(0x1D02)
                     self._push(0x4E0E, [(0, [0, 1])])
+            elif msgid == 0x5000:
+                self.playing_start = [(k, dict(parse_params(v))) for k, v in parse_params(p[9 + 6:-1])]
+                song = [0, 9, 0, 1] + list(bytearray(b'Song\x00'))
+                self._push(0x5001, [(0, song), (1, [0, 5, 0, 0, 1])])
             elif msgid == 0x5200:
                 self.route_start = dict(parse_params(p[9 + 6:-1]))
                 # a turn 250 m ahead onto 'Main St' (maneuver index 1, type 2 = right turn)
@@ -923,6 +941,21 @@ def selftest():
     if (rs.get(0) != [0, 42] or sorted(rs.keys()) != [0, 1, 2] or kinds != [0x5202, 0x5201, 'end']
             or dict(got[0][1]).get(3) != [2] or st.get('route_guidance') != 'updates' or phone.errors):
         print('FAIL route guidance: start %r got %r state %r errors %r' % (rs, got, st, phone.errors))
+        ok = False
+    # now playing hook, next to route guidance: 0x5000 asks, 0x5001 is handed over
+    global NOW_PLAYING, NOW_PLAYING_BODY
+    got, routes = [], []
+    ROUTE_GUIDANCE = lambda m, pl: routes.append(m)
+    NOW_PLAYING, NOW_PLAYING_BODY = (lambda m, pl: got.append((m, pl))), _p(0, _p(1, [])) + _p(1, _p(0, []))
+    try:
+        phone = _MockPhone()
+        st = iap2_session(phone, _MockChip(), [(i * 31 + 7) & 0xFF for i in range(908)], 3.0, {})
+    finally:
+        ROUTE_GUIDANCE = NOW_PLAYING = NOW_PLAYING_BODY = None
+    if (getattr(phone, 'playing_start', None) != [(0, {1: []}), (1, {0: []})] or [g[0] for g in got] != [0x5001]
+            or st.get('now_playing') != 'updates' or routes != [0x5202, 0x5201, 'end'] or phone.errors):
+        print('FAIL now playing: start %r got %r state %r errors %r' % (
+            getattr(phone, 'playing_start', None), got, st, phone.errors))
         ok = False
     # connect-out and listener over IPv6 loopback
     state = {}

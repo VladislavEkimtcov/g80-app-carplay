@@ -261,6 +261,12 @@ CONFIG = {
     'SIMULATE': (0, 'int', 0, 1),           # emulator / host: no phone, the receiver replays data/sim
     'HUD': (1, 'int', 0, 1),                # 1 = CarPlay turn arrows to the HUD / cluster over can0 (docs/43 4.1i)
     'HUD_METRIC': (0, 'int', 0, 1),         # HUD distances: 1 = m/km, 0 = ft/mi (as the car's own setting)
+    # CarPlay music through the car's speakers as its Jukebox source, the song on the cluster (section 11).
+    # Off until the car has proven it; MUSIC_TITLE counts only with MUSIC=1
+    'MUSIC': (0, 'int', 0, 1),
+    'MUSIC_TITLE': (1, 'int', 0, 1),
+    'MUSIC_DEV': ('hw:0,1', 'enum', ('hw:0,1', 'plughw:0,1'), None),
+    'MUSIC_HOLD': (15, 'int', 2, 600),      # s of silence before the car's own source comes back
     # docs/47: the switch back to host waits for a quiet USB link (at least MIN s, at most MAX s); a link
     # still busy at MAX is left in device mode (handed back once it is quiet)
     'PORT_QUIET_MIN': (8, 'int', 0, 60),
@@ -291,6 +297,8 @@ MENU_TOGGLES = (
     ('ride-out', 'RIDE_OUT', 'Bad cable guard'),
     ('on-plug', 'CARPLAY_ON_PLUG', 'Auto-start on plug'),
     ('warm-boot', 'WARM_AT_BOOT', 'Prewarm at boot'),
+    ('music', 'MUSIC', 'Music on car speakers'),
+    ('music-title', 'MUSIC_TITLE', 'Song on the cluster'),
 )
 TOGGLE_KEYS = tuple([t[1] for t in MENU_TOGGLES])
 TOGGLE_BY_ID = dict([(t[0], t) for t in MENU_TOGGLES])

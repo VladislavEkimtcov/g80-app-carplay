@@ -21,6 +21,9 @@ python3 "$D/lib/test_cpstream.py"
 echo "== lib/test_x15.py"
 python3 "$D/lib/test_x15.py"
 
+echo "== test_cp_music.py"
+python3 "$D/test_cp_music.py"
+
 echo "== test_cp_hud.py"
 python3 "$D/test_cp_hud.py"
 

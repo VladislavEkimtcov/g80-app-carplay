@@ -39,6 +39,7 @@ import x15_guide as G  # noqa: E402
 
 X8 = L14.X8
 A = X8.A
+MUSIC = None                 # the music relay (music_relay()), for the SETUP hook and key lines "M sound|title 0|1"
 HUD_RELAY = None             # the CarPlay -> HUD relay of this receiver (hud_relay()), for key line "H clear"
 C = L14.C
 BP = L14.BP
@@ -352,6 +353,7 @@ class Live15(L14.Live):
         L14.Live.__init__(self, outdir, store, signer, cert, port, lib=lib, fifo=fifo, status=self.status_path,
                           touch_port=touch_port, audio_cmd='', audio_dev='-', button_at=0)
         self.request_hook = self.on_request
+        self.audio_open = self.music_open
         if lib and lib != '-' and self.decrypt is not L14.dcard.python_decrypt:
             try:                                  # event/control channels through libcpchacha too
                 nat = L14.dcard.Native(lib)
@@ -679,9 +681,25 @@ class Live15(L14.Live):
         if k == 'D':
             self.guide_feed({'kind': 'touch', 'px': x, 'py': y})
 
+    def music_open(self, meta, key):
+        """The phone sets up an audio stream: the music relay's port, or None (drained here, as ever). The relay
+        is made at the first stream after the menu switched music on, too."""
+        return music_relay(self).open_stream(meta, key) if music_relay(self) is not None else None
+
+    def music_pause(self):
+        """The driver chose another source: Pause on the phone (HID media key 2, press and release)."""
+        self.send_hid(2, [2])
+        time.sleep(0.05)
+        self.send_hid(2, [0])
+
     def on_request(self, method, path, plist):
         p = path.split('?')[0]
         now = time.time()
+        if MUSIC is not None and method == 'TEARDOWN':
+            types = [s.get('type') for s in plist.get('streams') or []] if plist and 'streams' in plist else None
+            MUSIC.teardown(types)
+        elif MUSIC is not None and plist and p.endswith('command'):
+            MUSIC.command(plist)
         if p.endswith('feedback'):
             gap = (now - self.last_feedback_t) if self.last_feedback_t else 0.0
             self.fb_n += 1
@@ -758,6 +776,8 @@ class Live15(L14.Live):
                 res = 'guide'
             elif len(parts) == 2 and parts[0] == 'H' and parts[1] == 'clear':
                 res = hud_clear()
+            elif len(parts) == 3 and parts[0] == 'M' and parts[1] in ('sound', 'title') and parts[2] in ('0', '1'):
+                res = music_set(parts[1], parts[2] == '1')
             common.append_log(self.input_path, '%.3f %s -> %s\n' % (time.time() - self.t0, ' '.join(parts), res))
 
     def _send_knob_locked(self, wheel=0):
@@ -975,7 +995,10 @@ class Live15(L14.Live):
 
 
 def live15_factory(outdir, store, chip, cert, port):
-    return Live15(outdir, store, chip, cert, port)
+    rx = Live15(outdir, store, chip, cert, port)
+    if MUSIC is not None:
+        MUSIC.pause = rx.music_pause             # the relay is older than the receiver (it asks at iAP2 time)
+    return rx
 
 
 # ------------------------------------------------------------------ simulated phone
@@ -1135,6 +1158,53 @@ def hud_clear():
     return res
 
 
+def music_relay(rx=None):
+    """X15_MUSIC=1: the music relay (cp_music.py, spec 80 section 11), made once per receiver; else None. Never
+    raises: without it the session is as it was, silent."""
+    global MUSIC
+    if MUSIC is not None or os.environ.get('X15_MUSIC', '0') != '1':
+        return MUSIC
+    try:
+        p = os.path.dirname(HERE)
+        if os.path.isdir(p) and p not in sys.path:
+            sys.path.append(p)
+        import cp_hud
+        import cp_music
+        can = None
+        try:
+            can = cp_hud.CanSocket(common.env_str('HUD_IFACE', 'can0'), [cp_music.CLUSTER_ID])
+        except Exception as e:
+            A.log('music: no can0 (%r): the cluster gets the text without the state' % (e,))
+        MUSIC = cp_music.make(common.env_str('CPAUDIO', '-'), common.env_str('MUSIC_DEV', 'hw:0,1'),
+                              pause=lambda: rx and rx.music_pause(), can=can, log=A.log,
+                              hold_s=common.env_float('MUSIC_HOLD', 15.0, 2, 600),
+                              title=common.env_str('MUSIC_TITLE', '1') == '1',
+                              outdir=common.env_str('TMP', '/tmp/g80x15'))
+        if MUSIC is not None:
+            A.log('music: relay on')
+        else:
+            os.environ['X15_MUSIC'] = '0'        # not again at every stream
+    except Exception as e:
+        A.log('music: relay unavailable: %r' % (e,))
+        os.environ['X15_MUSIC'] = '0'
+    return MUSIC
+
+
+def music_set(what, on):
+    """The MENU switches, live. Music switched on is used from the phone's next stream (pause and play)."""
+    os.environ['X15_MUSIC' if what == 'sound' else 'X15_MUSIC_TITLE'] = '1' if on else '0'
+    if MUSIC is not None:
+        MUSIC.set(what, on)
+    return 'music %s %s' % (what, 'on' if on else 'off')
+
+
+def music_stop():
+    if MUSIC is not None:
+        d = common.env_str('HUD_DUMP', '')
+        MUSIC.stop(os.path.join(d, 'music_last.txt') if d else None)
+        A.log(MUSIC.summary())
+
+
 def hud_sim(relay, stop):
     """Emulator: a simulated phone's route guidance (cp_hud.DEMO_DRIVE, looped) through the real
     parameter encoding and x6's parser, into the relay - as x6.iap2_session would hand it over."""
@@ -1198,6 +1268,7 @@ def sim(outdir, seconds, simdir, die_after=None):
         A.log('sim phone crashed: %s' % traceback.format_exc())
     ph.quit = True
     rx.stop()
+    music_stop()
     if relay is not None:
         th.join(5)
         relay.stop()
@@ -1218,7 +1289,14 @@ if __name__ == '__main__':
         if _relay is not None:
             import x6_carplay as _X6
             _X6.ROUTE_GUIDANCE = _relay.on_iap2
-        _rc = X8.run(a[1], int(a[2]), a[3], a[4], factory=live15_factory)
+        if music_relay() is not None:
+            import cp_music as _cm
+            import x6_carplay as _X6
+            _X6.NOW_PLAYING, _X6.NOW_PLAYING_BODY = MUSIC.on_iap2, _cm.start_body()
+        try:
+            _rc = X8.run(a[1], int(a[2]), a[3], a[4], factory=live15_factory)
+        finally:
+            music_stop()
         if _relay is not None:
             _relay.stop()
             A.log(_relay.stats())
