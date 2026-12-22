@@ -1,0 +1,429 @@
+# -*- coding: utf-8 -*-
+"""CarPlay's Siri on the steering wheel's voice button, through the car's microphone and speakers (spec 80 section 12).
+
+    voice button --> lib/cpkeys (held = Siri, pressed = the car's own voice command) --> Siri --requestSiri--> iPhone
+    iPhone --SETUP type 100 speechRecognition--> Siri --> lib/cpsiri (speakers plughw:0,0, microphone hw:1,0,3)
+                                                 Siri --> cp_snd.py (meego) --> MICOM 0x0112 01: the car's voice channel
+
+Everything here runs only while a CarPlay session is live and MENU > "Siri on voice button" is on. The button goes
+back to the car when the session ends, when the switch is off, during a call or the car's own voice command, and when
+any helper is missing. Siri opened on the iPhone or by "Hey Siri" uses the same path without the button.
+
+Head unit Python 2.6; also Python 3. Host tests (test_cp_siri.py) drive Siri with a fake clock and fake helpers.
+"""
+import collections
+import os
+import sys
+import threading
+import time
+
+try:
+    import cp_music
+    import cp_tp
+except ImportError:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import cp_music
+    import cp_tp
+
+LineProc = cp_music.LineProc
+PCM_16K_MONO = 0x10                      # the AirPlay audioFormat bit
+PREWARM, DOWN, UP = 1, 2, 3              # requestSiri's siriAction
+PLAYER = 'exec aplay -q -D %s -t raw -f S16_LE -r 16000 -c 1 --buffer-time=120000 --period-time=20000'
+# as AppVR opens it: stereo, 1024 frames at a time
+RECORDER = 'exec arecord -q -D %s -t raw -f S16_LE -r 16000 -c 2 --period-size=1024 --buffer-size=8192'
+MIC_STATUS = '/proc/asound/card1/pcm0c/sub3/status'
+# 0x0112 channels that use the microphone or ring: VR, phone, bells, iBox phone and VR, Bluetooth Siri
+MIC_CH = (0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08)
+
+
+def is_siri(meta):
+    return (meta.get('type') == 100 and meta.get('audioType') == 'speechRecognition' and bool(meta.get('input'))
+            and meta.get('audioFormat') == PCM_16K_MONO)
+
+
+def peer_address(peer):
+    """('fe80::1', scope) for cpsiri from a socket's peer name; None when it is no address."""
+    try:
+        host = peer[0].split('%')[0]
+        scope = int(peer[3]) if len(peer) > 3 else 0
+    except (TypeError, IndexError, ValueError, AttributeError):
+        return None
+    if not host or [c for c in host if c not in '0123456789abcdefABCDEF:.']:
+        return None
+    return (host if ':' in host else '::ffff:' + host), scope
+
+
+class Siri(object):
+    """keys, audio, snd: LineProc-like. source: SourceLog-like (what the car itself opens). ask(action) sends
+    requestSiri; ready() = the session can take it; speech(on) tells the music relay. tick() about 20 times a second."""
+    ANSWER_S = 5.0                       # held, but the phone sets up no stream
+    DRAIN_S = 3.0                        # the speaker's last words after the phone closed the stream
+    LINGER_S = 0.3                       # a second stream right after the first keeps the channel open
+    KEEP_S = 5.0                         # cp_snd closes the channel 15 s after the last word from here
+    BEAT_S = 1.0
+    MIC_TRIES = 3
+    KEY_WAIT = (2.0, 10.0, 60.0)         # between two tries to take the button
+
+    def __init__(self, keys, audio, snd, source=None, ask=None, ready=None, speech=None, log=None, clock=time.time,
+                 on=True):
+        self.keys, self.audio, self.snd, self.source = keys, audio, snd, source
+        self.ask = ask or (lambda action: False)
+        self.ready = ready or (lambda: True)
+        self.speech = speech or (lambda on: None)
+        self.log_out = log or (lambda s: None)
+        self.clock = clock
+        self.on = on
+        self.lock = threading.RLock()
+        self.cv = threading.Condition(self.lock)
+        self.events = collections.deque(maxlen=400)
+        self.t0 = clock()
+        self.state = 'idle'              # idle, ask (button held), open (the phone's stream), drain
+        self.state_at = self.t0
+        self.live = False                # the helpers run for this session
+        self.taken = False               # cpkeys has the button
+        self.key_fails = 0
+        self.key_at = None
+        self.held = False
+        self.port = None
+        self.busy = set()                # the car's own microphone channels, open now
+        self.sent = []                   # our own channel switches, still to be seen in the car's log
+        self.passing = False
+        self.mix = False
+        self.kept_at = self.beat_at = self.polled_at = -1e9
+        self.player = self.mic = False
+        self.mic_fails = 0
+        self.mic_again = None
+        self.stats = {}
+        self.stopped = False
+        self.count = {'holds': 0, 'taps': 0, 'streams': 0, 'silent': 0, 'errors': 0}
+
+    def log(self, s):
+        self.events.append('%8.2f %s' % (self.clock() - self.t0, s))
+        self.log_out('siri: %s' % s)
+
+    def go(self, state):
+        if state != self.state:
+            self.log('%s -> %s' % (self.state, state))
+        self.state, self.state_at = state, self.clock()
+
+    # -- the car's voice channel, the microphone, the speakers
+    def _begin(self, arm=True):
+        """Channel, microphone and speakers open: at the hold, so that they are ready when the phone listens.
+        arm=False: "open" does it, after its answer (the phone waits for that)."""
+        now = self.clock()
+        if not self.audio.alive() and not self.audio.start():
+            return False
+        if not self.snd.alive() and not self.snd.start():
+            self.log('no way to open the car\'s voice channel')
+        if not self.mix:
+            self.mix = True
+            self.sent.append((1, now))
+            self.speech(True)
+        self.snd.put('mix 1')
+        self.kept_at = now
+        self.mic_fails = 0
+        self.mic_again = None
+        self.keys.put('siri 1')
+        if arm:
+            self.audio.put('arm')
+        return True
+
+    def _end(self):
+        """Everything back to the car. The microphone is closed already or closes now."""
+        if self.state != 'idle':
+            st = self.stats
+            self.log('stream: %s' % ' '.join(['%s=%s' % (k, st.get(k, '-')) for k in (
+                'form', 'left', 'right', 'out_rms', 'out_peak', 'gain', 'sent', 'senderr', 'muted', 'm_under', 'pkts',
+                'bad', 'lost', 'under')]))
+            self.audio.put('close')
+        if self.mix:
+            self.mix = False
+            self.sent.append((0, self.clock()))
+            self.snd.put('mix 0')
+            self.speech(False)
+        self.keys.put('siri 0')
+        self.go('idle')
+
+    # -- from the receiver
+    def open_stream(self, meta, key, timeout=1.0):
+        """The phone's Siri stream -> cpsiri's UDP port, or None (not Siri, or no way: the receiver drains it)."""
+        if not is_siri(meta):
+            return None
+        self.lock.acquire()
+        try:
+            to = peer_address(meta.get('peer'))
+            port, in_key = meta.get('dataPort'), meta.get('in_key')
+            if not self.on or self.stopped:
+                return None
+            if to is None or not port or not in_key:
+                self.log('the phone gave no microphone port (%r %r): not played' % (to, port))
+                return None
+            if not self._begin(arm=False):
+                self.log('cpsiri does not run: not played')
+                return None
+            self.port = None
+            self.audio.put('open %s %s %s %d %d' % (cp_tp.hexs(key), cp_tp.hexs(in_key), to[0], to[1], int(port)))
+            end = time.time() + timeout
+            while self.port is None and time.time() < end and self.audio.alive():
+                self.cv.wait(0.05)
+            self.log('Siri\'s stream: port %s' % self.port)
+            if not self.port:
+                self.count['errors'] += 1
+                self._end()
+                return None
+            self.count['streams'] += 1
+            self.go('open')
+            return self.port
+        finally:
+            self.lock.release()
+
+    def teardown(self, types=None):
+        self.lock.acquire()
+        try:
+            if self.state == 'open' and (types is None or 100 in types):
+                self.audio.put('close')
+                self.go('drain')
+        finally:
+            self.lock.release()
+
+    def set(self, on):
+        """The menu's switch, live."""
+        self.lock.acquire()
+        try:
+            self.log('switched %s' % ('on' if on else 'off'))
+            self.on = on
+            self.key_fails, self.key_at = 0, None
+            if not on:
+                self._end()
+        finally:
+            self.lock.release()
+
+    # -- from the helpers
+    def on_keys(self, line):
+        self.lock.acquire()
+        try:
+            if self.stopped:
+                return
+            if line == 'pre':
+                self.ask(PREWARM)
+                return
+            self.log('button: %s' % line)
+            if line == 'ready':
+                self.taken = True
+                self.key_fails = 0
+            elif line == 'hold':
+                self.held = True
+                self.count['holds'] += 1
+                if self.state == 'open':
+                    self.audio.put('listen')     # pressed while Siri talks: it stops and listens
+                elif not self._begin():
+                    self.log('cpsiri does not run')
+                    return
+                else:
+                    self.go('ask')
+                if not self.ask(DOWN):
+                    self.log('the phone was not reached')
+                    if self.state == 'ask':
+                        self._end()
+            elif line == 'up':
+                if self.held:
+                    self.held = False
+                    self.ask(UP)
+            elif line == 'tap':
+                self.count['taps'] += 1
+            elif line == 'gone' or line.startswith('error'):
+                self.taken = self.held = False
+                if line == 'gone' and self.live:
+                    self.key_at = self.clock() + self.KEY_WAIT[min(self.key_fails, len(self.KEY_WAIT) - 1)]
+                    self.key_fails += 1
+        finally:
+            self.lock.release()
+
+    def on_audio(self, line):
+        self.lock.acquire()
+        try:
+            p = line.split()
+            if not p:
+                return
+            if p[0] == 'st':
+                self.stats = dict([kv.split('=', 1) for kv in p[1:] if '=' in kv])
+                return
+            if p[0] == 'port' and len(p) == 2 and p[1].isdigit():
+                self.port = int(p[1])
+                self.cv.notifyAll() if hasattr(self.cv, 'notifyAll') else self.cv.notify_all()
+                return
+            self.log('cpsiri: %s' % line)
+            if p[:2] == ['player', 'start']:
+                self.player = True
+            elif p[:2] == ['player', 'end']:
+                self.player = False
+            elif p[:2] == ['mic', 'start']:
+                self.mic = True
+            elif p[:2] == ['mic', 'end']:
+                self.mic = False
+                if self.state in ('ask', 'open') and not self.stopped:
+                    self.mic_fails += 1
+                    if self.mic_fails <= self.MIC_TRIES:
+                        self.mic_again = self.clock() + 0.5
+            elif p[0] == 'error':
+                self.count['errors'] += 1
+            elif p == ['gone']:
+                self.player = self.mic = False
+                self.port = 0
+                self.cv.notifyAll() if hasattr(self.cv, 'notifyAll') else self.cv.notify_all()
+                if self.state != 'idle' and not self.stopped:
+                    self._end()
+        finally:
+            self.lock.release()
+
+    def on_snd(self, line):
+        self.lock.acquire()
+        try:
+            self.log('cp_snd: %s' % line)
+            if line.startswith('error') or line.startswith('refused'):
+                self.count['errors'] += 1
+        finally:
+            self.lock.release()
+
+    # -- time
+    def _car(self, now):
+        """The car's log: which microphone channels it has open itself."""
+        self.sent = [x for x in self.sent if now - x[1] < 5.0]
+        for kind, ch, val in self.source.poll():
+            if kind != 'mix' or ch not in MIC_CH:
+                continue
+            if ch == 0x01:
+                own = [x for x in self.sent if x[0] == (1 if val else 0)]
+                if own:
+                    self.sent.remove(own[0])
+                    continue
+            if val:
+                self.busy.add(ch)
+            else:
+                self.busy.discard(ch)
+            self.log('the car: channel 0x%02x %s' % (ch, 'open' if val else 'closed'))
+
+    def _live(self, now):
+        want = self.on and self.ready()
+        if want and not self.live:
+            self.live = True
+            self.busy.clear()
+            self.sent = []
+            if self.source is not None:
+                self.source.start()
+            self.key_fails, self.key_at = 0, now
+            self.passing = False
+            # their start takes a second: before the first press, not at it
+            self.audio.alive() or self.audio.start()
+            self.snd.alive() or self.snd.start()
+        elif self.live and not want:
+            self.live = False
+            self.log('the button goes back to the car')
+            if self.state != 'idle':
+                self._end()
+            self.taken = self.held = False
+            self.key_at = None
+            self.keys.put('quit')                # it ends when no button is held; its "gone" comes back here
+        if self.live and self.key_at is not None and now >= self.key_at and not self.keys.alive():
+            self.key_at = None
+            if not self.keys.start():
+                self.key_at = now + self.KEY_WAIT[-1]
+
+    def tick(self):
+        self.lock.acquire()
+        try:
+            if self.stopped:
+                return
+            now = self.clock()
+            self._live(now)
+            if not self.live:
+                return
+            if self.source is not None and now - self.polled_at >= 0.2:
+                self.polled_at = now
+                self._car(now)
+            passing = bool(self.busy)
+            if passing != self.passing or now - self.beat_at >= self.BEAT_S:
+                self.passing, self.beat_at = passing, now
+                self.keys.put('pass %d' % passing)
+                self.keys.put('siri %d' % (self.state != 'idle'))
+            s = self.state
+            if s != 'idle' and now - self.kept_at >= self.KEEP_S:
+                self.kept_at = now
+                self.snd.put('mix 1')
+            if self.mic_again is not None and now >= self.mic_again:
+                self.mic_again = None
+                if s in ('ask', 'open'):
+                    self.audio.put('arm')
+            if s == 'ask' and not self.held and now - self.state_at > self.ANSWER_S or \
+                    s == 'ask' and now - self.state_at > 4 * self.ANSWER_S:
+                self.count['silent'] += 1
+                self.log('the phone opened no Siri stream')
+                self._end()
+            elif s == 'drain' and (now - self.state_at > self.DRAIN_S or
+                                   (not self.player and now - self.state_at > self.LINGER_S)):
+                self._end()
+        finally:
+            self.lock.release()
+
+    def summary(self):
+        return 'siri: holds %(holds)d taps %(taps)d streams %(streams)d unanswered %(silent)d errors %(errors)d' % \
+            self.count
+
+    def stop(self, dump=None):
+        """The end of the session: the button first, then the channel (cp_snd closes it at its stdin's end too)."""
+        self.lock.acquire()
+        try:
+            if self.stopped:
+                return
+            if self.state != 'idle':
+                self._end()
+            self.stopped = True
+            self.log(self.summary())
+        finally:
+            self.lock.release()
+        for p, wait in ((self.keys, 4.0), (self.audio, 3.5), (self.snd, 5.0)):
+            p.close(wait)
+        if dump:
+            try:                                 # one small file, replaced each time: times and levels, no sound
+                f = open(dump + '.new', 'w')
+                f.write('\n'.join(self.events) + '\n')
+                f.close()
+                os.rename(dump + '.new', dump)
+            except (IOError, OSError):
+                pass
+
+
+def make(cpsiri, cpkeys, ask, ready, speech=None, log=None, hold_ms=500, duplex=0, outdir=None, snd_cmd=None,
+         keys_cmd=None, player=None, recorder=None, mic_status=MIC_STATUS, clock_ioctl=1, source=None, on=True):
+    """Siri with its real helpers and a timer thread; None when it cannot work here."""
+    log = log or (lambda s: None)
+    cmd = snd_cmd or cp_music.snd_command()
+    if cmd is None or not cpsiri or not os.path.exists(cpsiri):
+        log('siri: off: %s' % ('no session bus address' if cmd is None else 'no cpsiri'))
+        return None
+    box = []
+
+    def err(name):
+        return os.path.join(outdir, name) if outdir else None
+    keys = LineProc('cpkeys', keys_cmd or [cpkeys, '--hold-ms', str(hold_ms)], None, lambda s: box[0].on_keys(s), log,
+                    err('cpkeys.err'))
+    args = [cpsiri, '--player', player or PLAYER % 'plughw:0,0', '--recorder', recorder or RECORDER % 'hw:1,0,3',
+            '--clock', str(clock_ioctl), '--duplex', str(duplex)]
+    if mic_status:
+        args += ['--mic-status', mic_status]
+    audio = LineProc('cpsiri', args, None, lambda s: box[0].on_audio(s), log, err('cpsiri.err'))
+    snd = LineProc('cp_snd', cmd[0], cmd[1], lambda s: box[0].on_snd(s), log)
+    s = Siri(keys, audio, snd, source or cp_music.SourceLog(), ask, ready, speech, log, on=on)
+    box.append(s)
+
+    def run():
+        while not s.stopped:
+            try:
+                s.tick()
+            except Exception as e:
+                s.log('tick: %r' % (e,))
+            time.sleep(0.05)
+    t = threading.Thread(target=run)
+    t.daemon = True
+    t.start()
+    return s

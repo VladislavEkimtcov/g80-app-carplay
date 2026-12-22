@@ -240,7 +240,7 @@ class LineProc(object):
                 fcntl.fcntl(f, fcntl.F_SETFD, fcntl.fcntl(f, fcntl.F_GETFD) | fcntl.FD_CLOEXEC)
         except Exception as e:
             self.p = None
-            self.log('music: %s did not start: %r' % (self.name, e))
+            self.log('%s did not start: %r' % (self.name, e))
             return False
         t = threading.Thread(target=self._reader, args=(self.p,))
         t.daemon = True
@@ -252,7 +252,7 @@ class LineProc(object):
             for line in iter(p.stdout.readline, b''):
                 self.on_line(line.decode('utf-8', 'replace').strip())
         except Exception as e:
-            self.log('music: %s reader: %r' % (self.name, e))
+            self.log('%s reader: %r' % (self.name, e))
         self.on_line('gone')
 
     def alive(self):
@@ -354,6 +354,8 @@ class Relay(object):
         self.redo_114_at = None
         self.stats = {}
         self.stopped = False
+        self.siri = False                # Siri is open: the phone has closed its music for it, and will be back
+        self.siri_at = -1e9
         self.count = {'claims': 0, 'yields': 0, 'texts': 0, 'errors': 0}
 
     def log(self, s):
@@ -450,6 +452,14 @@ class Relay(object):
                 self._release()
             elif not on:
                 self.want = False
+        finally:
+            self.lock.release()
+
+    def speech(self, on):
+        """Siri opens or closes (cp_siri.py): the source is kept meanwhile, whatever the hold time says."""
+        self.lock.acquire()
+        try:
+            self.siri, self.siri_at = on, self.clock()
         finally:
             self.lock.release()
 
@@ -728,7 +738,8 @@ class Relay(object):
                     self.snd.put('main 1')
                 if self.ready_at is not None and now - self.ready_at > 10.0:
                     self.fails = 0
-                if self.last_sound is not None and now - self.last_sound > self.hold_s:
+                if not self.siri and self.last_sound is not None and \
+                        now - max(self.last_sound, self.siri_at) > self.hold_s:
                     self.log('no music for %.0f s' % self.hold_s)
                     self._release()
                 else:

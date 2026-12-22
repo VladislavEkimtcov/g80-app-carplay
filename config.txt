@@ -71,3 +71,10 @@ WARM_AT_BOOT=1
 MUSIC=0
 MUSIC_DEV=hw:0,1
 MUSIC_HOLD=15
+# Siri on the steering wheel's voice button (MENU > Siri on voice button), only while CarPlay runs: hold the
+# button (SIRI_HOLD_MS milliseconds) = CarPlay's Siri through the car's microphone and speakers; press it = the
+# car's own voice command, as ever. SIRI_DUPLEX=1 leaves the microphone open while Siri speaks (the car has no echo
+# canceller for it). Off (0) until proven on the car. Times and levels of the last session: siri_last.txt
+SIRI=0
+SIRI_HOLD_MS=500
+SIRI_DUPLEX=0

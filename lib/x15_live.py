@@ -40,6 +40,7 @@ import x15_guide as G  # noqa: E402
 X8 = L14.X8
 A = X8.A
 MUSIC = None                 # the music relay (music_relay()), for the SETUP hook and key lines "M 0|1"
+SIRI = None                  # Siri on the voice button (siri_start()), for the SETUP hook and key lines "S 0|1"
 HUD_RELAY = None             # the CarPlay -> HUD relay of this receiver (hud_relay()), for key line "H clear"
 C = L14.C
 BP = L14.BP
@@ -682,8 +683,11 @@ class Live15(L14.Live):
             self.guide_feed({'kind': 'touch', 'px': x, 'py': y})
 
     def music_open(self, meta, key):
-        """The phone sets up an audio stream: the music relay's port, or None (drained here, as ever). The relay
-        is made at the first stream after the menu switched music on, too."""
+        """The phone sets up an audio stream: Siri's or the music relay's port, or None (drained here, as ever).
+        The relay is made at the first stream after the menu switched music on, too."""
+        port = SIRI.open_stream(meta, key) if SIRI is not None else None
+        if port:
+            return port
         return music_relay(self).open_stream(meta, key) if music_relay(self) is not None else None
 
     def music_pause(self):
@@ -692,11 +696,22 @@ class Live15(L14.Live):
         time.sleep(0.05)
         self.send_hid(2, [0])
 
+    def siri_ask(self, action):
+        """requestSiri: 1 = get ready, 2 = button down, 3 = button up."""
+        return self.send_event({'type': 'requestSiri', 'params': {'siriAction': action}})
+
+    def siri_ready(self):
+        """The phone can be asked for Siri: its event channel is there and the link is up."""
+        return (self.event is not None and not self.exiting and not self.quit and self.link != 'down'
+                and self.ev_fail_run < 3)
+
     def on_request(self, method, path, plist):
         p = path.split('?')[0]
         now = time.time()
+        types = [s.get('type') for s in plist.get('streams') or []] if plist and 'streams' in plist else None
+        if SIRI is not None and method == 'TEARDOWN':
+            SIRI.teardown(types)
         if MUSIC is not None and method == 'TEARDOWN':
-            types = [s.get('type') for s in plist.get('streams') or []] if plist and 'streams' in plist else None
             MUSIC.teardown(types)
         elif MUSIC is not None and plist and p.endswith('command'):
             MUSIC.command(plist)
@@ -778,6 +793,8 @@ class Live15(L14.Live):
                 res = hud_clear()
             elif len(parts) == 2 and parts[0] == 'M' and parts[1] in ('0', '1'):
                 res = music_set(parts[1] == '1')
+            elif len(parts) == 2 and parts[0] == 'S' and parts[1] in ('0', '1'):
+                res = siri_set(self, parts[1] == '1')
             common.append_log(self.input_path, '%.3f %s -> %s\n' % (time.time() - self.t0, ' '.join(parts), res))
 
     def _send_knob_locked(self, wheel=0):
@@ -998,6 +1015,7 @@ def live15_factory(outdir, store, chip, cert, port):
     rx = Live15(outdir, store, chip, cert, port)
     if MUSIC is not None:
         MUSIC.pause = rx.music_pause             # the relay is older than the receiver (it asks at iAP2 time)
+    siri_start(rx)
     return rx
 
 
@@ -1197,6 +1215,45 @@ def music_set(on):
     return 'music %s' % ('on' if on else 'off')
 
 
+def siri_start(rx):
+    """X15_SIRI=1: Siri on the voice button (cp_siri.py, spec 80 section 12) for this receiver; else None. Never
+    raises: without it the button stays the car's and Siri is as silent as before."""
+    global SIRI
+    if os.environ.get('X15_SIRI', '0') != '1' or SIRI is not None:
+        return SIRI
+    try:
+        p = os.path.dirname(HERE)
+        if os.path.isdir(p) and p not in sys.path:
+            sys.path.append(p)
+        import cp_siri
+        SIRI = cp_siri.make(common.env_str('CPSIRI', '-'), common.env_str('CPKEYS', '-'), rx.siri_ask, rx.siri_ready,
+                            speech=lambda on: MUSIC is not None and MUSIC.speech(on), log=A.log,
+                            hold_ms=common.env_int('SIRI_HOLD_MS', 500, 200, 900),
+                            duplex=common.env_int('SIRI_DUPLEX', 0, 0, 1),
+                            outdir=common.env_str('TMP', '/tmp/g80x15'))
+        A.log('siri: %s' % ('on' if SIRI is not None else 'not available'))
+    except Exception as e:
+        A.log('siri: unavailable: %r' % (e,))
+    return SIRI
+
+
+def siri_set(rx, on):
+    """The MENU switch, live."""
+    os.environ['X15_SIRI'] = '1' if on else '0'
+    if SIRI is not None:
+        SIRI.set(on)
+    elif on:
+        siri_start(rx)
+    return 'siri %s' % ('on' if on and SIRI is not None else 'not available' if on else 'off')
+
+
+def siri_stop():
+    if SIRI is not None:
+        d = common.env_str('HUD_DUMP', '')
+        SIRI.stop(os.path.join(d, 'siri_last.txt') if d else None)
+        A.log(SIRI.summary())
+
+
 def music_stop():
     if MUSIC is not None:
         d = common.env_str('HUD_DUMP', '')
@@ -1267,6 +1324,7 @@ def sim(outdir, seconds, simdir, die_after=None):
         A.log('sim phone crashed: %s' % traceback.format_exc())
     ph.quit = True
     rx.stop()
+    siri_stop()
     music_stop()
     if relay is not None:
         th.join(5)
@@ -1295,6 +1353,7 @@ if __name__ == '__main__':
         try:
             _rc = X8.run(a[1], int(a[2]), a[3], a[4], factory=live15_factory)
         finally:
+            siri_stop()
             music_stop()
         if _relay is not None:
             _relay.stop()

@@ -1290,8 +1290,9 @@ class Engine(object):
                'NATIVE_QUEUE': self.cfg['NATIVE_QUEUE'], 'NATIVE_AUD': self.cfg['NATIVE_AUD'], 'MAX_FPS': self.cfg['MAX_FPS'],
                'PREWARM_SECS': self.cfg['PREWARM_SECS'], 'PREWARM_PICS': self.cfg['PREWARM_PICS'],
                'PARK': self.cfg['PARK'], 'PARK_MAX': self.cfg['PARK_MAX'], 'PIC_COUNT': self.cfg['PIC_COUNT'],
-               'LIB': '-', 'CPSTREAM': '-', 'CPAUDIO': '-',
+               'LIB': '-', 'CPSTREAM': '-', 'CPAUDIO': '-', 'CPSIRI': '-', 'CPKEYS': '-',
                'MUSIC': self.cfg['MUSIC'], 'MUSIC_DEV': self.cfg['MUSIC_DEV'], 'MUSIC_HOLD': self.cfg['MUSIC_HOLD'],
+               'SIRI': self.cfg['SIRI'], 'SIRI_HOLD_MS': self.cfg['SIRI_HOLD_MS'], 'SIRI_DUPLEX': self.cfg['SIRI_DUPLEX'],
                'HUD': self.cfg['HUD'], 'HUD_METRIC': self.cfg['HUD_METRIC'], 'HUD_DUMP': self.data_dir or '',
                'HUD_PROFILE': os.pathsep.join([os.path.join(self.ship, 'hud_profile.txt'),
                                                os.path.join(self.data_dir or self.ship, 'hud_profile.txt')])}
@@ -1339,15 +1340,19 @@ class Engine(object):
                     cand = '-'
             stream = cand
         self.env['X15_LIB'], self.env['X15_CPSTREAM'] = lib, stream
-        cand = find_file('cpaudio')              # the music mixer (section 11): no Python fallback
-        if not (os.path.exists(cand) and self.run_quiet([cand, '--version']) == 0):
-            cand = os.path.join(self.run_dir, 'cpaudio')
-            objs = [find_file('cpaudio.obj'), find_file('cpchacha.obj')]
-            if not (all([os.path.exists(o) for o in objs]) and
-                    self.run_quiet(['gcc', '-o', cand] + objs + ['-lpthread', '-lrt']) == 0 and
-                    self.run_quiet([cand, '--version']) == 0):
-                cand = '-'
-        self.env['X15_CPAUDIO'] = cand
+        # the music mixer (section 11), Siri's sound and the voice button (section 12): no Python fallback
+        for name, objs, libs in (('cpaudio', ('cpaudio.obj', 'cpchacha.obj'), ('-lpthread', '-lrt')),
+                                 ('cpsiri', ('cpsiri.obj', 'cpchacha.obj'), ('-lpthread', '-lrt', '-lm')),
+                                 ('cpkeys', ('cpkeys.obj',), ('-lrt',))):
+            cand = find_file(name)
+            if not (os.path.exists(cand) and self.run_quiet([cand, '--version']) == 0):
+                cand = os.path.join(self.run_dir, name)
+                objs = [find_file(o) for o in objs]
+                if not (all([os.path.exists(o) for o in objs]) and
+                        self.run_quiet(['gcc', '-o', cand] + objs + list(libs)) == 0 and
+                        self.run_quiet([cand, '--version']) == 0):
+                    cand = '-'
+            self.env['X15_' + name.upper()] = cand
         self.log('native decrypt %s, data plane %s' % (lib, stream))
 
     def run_quiet(self, cmd, timeout=20.0):
@@ -1592,6 +1597,9 @@ class Engine(object):
             elif key == 'MUSIC':             # live, and for the next receiver
                 self.env['X15_MUSIC'] = str(val)
                 self.udp_key('M %d' % val)
+            elif key == 'SIRI':              # the same
+                self.env['X15_SIRI'] = str(val)
+                self.udp_key('S %d' % val)
             self.log('setting: %s=%d' % (key, val))
         elif c in ('jog', 'media', 'knob-btn', 'knob-tilt'):
             line = P.receiver_key_line(cmd)

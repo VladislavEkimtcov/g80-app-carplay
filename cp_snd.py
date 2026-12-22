@@ -11,9 +11,12 @@ meego (as cp_tp.py does for the HUD street):
         away             the driver chose another source: nothing to give back any more
         text HEX         one Jukebox line for the cluster (04 E2 <len> <UTF-16LE>); the newest wins
         query            ask MICOM for the current source (0x0212)
+        mix 1|0          the car's voice channel (0x0112 01, the one its own voice recognition uses) for Siri:
+                         microphone on, the music down. "mix 1" again at least every 15 s keeps it open
       stdout: 'ok ...' / 'last SRC' / 'error <why>' / 'refused <why>'
 
-The end of stdin (also when CarPlay crashes), SIGTERM and SIGHUP: the source is given back, the text cleared.
+The end of stdin (also when CarPlay crashes), SIGTERM and SIGHUP: the voice channel is closed, the source given
+back, the text cleared.
 
 Safety (Gate, pure and host-tested): the only source ever taken is OURS; without a "base" nothing is taken, for
 there would be nothing to go back to; never from a disc (leaving CD/DVD needs a sound chip bit only the factory
@@ -42,7 +45,10 @@ MAIN_PER_MIN = 40
 AUDIO_PATH = '/'
 AUDIO_IF = 'com.lge.car.micom.audioif'
 AUDIO_METHOD = 'ProcessAudioControlMessage'
-CMD_MAIN, CMD_LAST = 0x0110, 0x0212
+CMD_MAIN, CMD_MIX, CMD_LAST = 0x0110, 0x0112, 0x0212
+VOICE_CH = 0x01                          # eVR: AppVR's own channel (car 2026-12-21: taken from us too, 2 of 2)
+MIX_KEEP_S = 15.0                        # a receiver that hangs must not keep the car's music down
+MIX_PER_MIN = 30
 
 
 def tp_line(text):
@@ -62,7 +68,7 @@ def tp_valid(payload):
 
 
 class Gate(object):
-    """What may be sent now. offer(line) -> None or 'refused <why>'; take() -> ('main', src, mute) |
+    """What may be sent now. offer(line) -> None or 'refused <why>'; take() -> ('mix', 0|1) | ('main', src, mute) |
     ('text', payload) | ('query',) | None."""
 
     def __init__(self, clock=time.time):
@@ -75,6 +81,10 @@ class Gate(object):
         self.query = False
         self.last_main = self.last_text = -1e9
         self.mains = []
+        self.voice = False               # our voice channel is open
+        self.mix = None                  # the waiting 0x0112 (0 or 1)
+        self.kept = -1e9                 # the last "mix 1"
+        self.mixes = []
 
     def offer(self, line):
         p = line.split()
@@ -105,6 +115,20 @@ class Gate(object):
         if c == 'away' and len(p) == 1:
             self.taken, self.main = False, None
             return None
+        if c == 'mix' and p[1:] == ['1']:
+            now = self.clock()
+            self.kept = now
+            if self.voice:
+                self.mix = None
+                return None
+            self.mixes = [t for t in self.mixes if now - t < 60.0]
+            if len(self.mixes) >= MIX_PER_MIN:
+                return 'refused mix: too many switches'
+            self.mix = 1
+            return None
+        if c == 'mix' and p[1:] == ['0']:
+            self.mix = 0 if self.voice else None
+            return None
         if c == 'text' and len(p) == 2:
             try:
                 b = cp_tp.unhex(p[1])
@@ -122,6 +146,10 @@ class Gate(object):
     def wait(self):
         """Seconds until take() has something (None: nothing waits)."""
         now, w = self.clock(), []
+        if self.mix is not None:
+            w.append(0.0)
+        if self.voice:
+            w.append(max(0.0, self.kept + MIX_KEEP_S - now))
         if self.query:
             w.append(0.0)
         if self.main is not None:
@@ -132,6 +160,13 @@ class Gate(object):
 
     def take(self):
         now = self.clock()
+        if self.voice and self.mix is None and now - self.kept >= MIX_KEEP_S:
+            self.mix = 0
+        if self.mix is not None:
+            m, self.mix = self.mix, None
+            self.voice = m == 1
+            self.mixes.append(now)
+            return ('mix', m)
         if self.main is not None and now >= self.last_main + MAIN_GAP:
             m, self.main = self.main, None
             self.last_main = now
@@ -149,14 +184,15 @@ class Gate(object):
         return None
 
     def ending(self):
-        """What is left to send at the end: the text first, then the source (the sound is already off)."""
-        out = []
+        """What is left to send at the end: the voice channel first, the text, then the source (the sound is off)."""
+        out = [('mix', 0)] if self.voice else []
         if self.shown or (self.text is not None and self.text != TP_CLEAR):
             out.append(('text', TP_CLEAR))
         if self.taken and self.base is not None:
             out.append(('main', self.base[0], self.base[1]))
         self.main = self.text = None
-        self.taken = self.shown = False
+        self.mix = None
+        self.taken = self.shown = self.voice = False
         return out
 
 
@@ -191,6 +227,10 @@ def dbus_caller():
             audio.ProcessAudioControlMessage(dbus.UInt16(CMD_MAIN), dbus.Byte(op[1]), dbus.Byte(op[2]),
                                              ignore_reply=True)
             bus.flush()
+        elif op[0] == 'mix':
+            audio.ProcessAudioControlMessage(dbus.UInt16(CMD_MIX), dbus.Byte(VOICE_CH), dbus.Byte(op[1]),
+                                             ignore_reply=True)
+            bus.flush()
         elif op[0] == 'text':
             bus.call_blocking(cp_tp.MICOM, cp_tp.MICOM_PATH, cp_tp.MICOM_IF, cp_tp.TP_METHOD, 'ay',
                               (dbus.ByteArray(op[1]),), timeout=1.5)
@@ -216,6 +256,8 @@ def serve(fd=0, out=None, call=None):
             r = call(op)
             if op[0] == 'main':
                 say('ok main 0x%02x %d' % (op[1], op[2]))
+            elif op[0] == 'mix':
+                say('ok mix %d' % op[1])
             elif op[0] == 'text':
                 say('ok text %d' % (len(op[1]) - 3))
             else:

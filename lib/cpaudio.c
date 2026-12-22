@@ -47,6 +47,8 @@
 int cp_aead_decrypt(const uint8_t key[32], const uint8_t nonce[12], const uint8_t *aad, uint32_t aad_len,
                     const uint8_t *ct_tag, uint32_t ct_len, uint8_t *out);
 
+#include "cperr.h"
+
 #define RATE 48000
 #define BLOCK 480                       /* 10 ms */
 #define RING (RATE)                     /* 1 s per lane */
@@ -382,12 +384,15 @@ static pid_t start_player(int *fd)
         return -1;
     fcntl(p[1], F_SETFD, FD_CLOEXEC);
     fcntl(p[1], F_SETPIPE_SZ, PIPE_BYTES);
+    int err = cperr_open();
     pid_t pid = fork();
     if (pid == 0) {
         int nul = open("/dev/null", O_WRONLY);
         dup2(p[0], 0);
         if (nul >= 0)
-            dup2(nul, 1);               /* stderr stays: the report has aplay's words */
+            dup2(nul, 1);
+        if (err >= 0 || nul >= 0)
+            dup2(err >= 0 ? err : nul, 2);
         for (int i = 3; i < 256; i++)
             close(i);
         signal(SIGPIPE, SIG_DFL);
@@ -395,6 +400,8 @@ static pid_t start_player(int *fd)
         _exit(127);
     }
     close(p[0]);
+    if (err >= 0)
+        close(err);
     if (pid < 0) {
         close(p[1]);
         return -1;

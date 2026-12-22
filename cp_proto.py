@@ -266,6 +266,11 @@ CONFIG = {
     'MUSIC': (0, 'int', 0, 1),
     'MUSIC_DEV': ('hw:0,1', 'enum', ('hw:0,1', 'plughw:0,1'), None),
     'MUSIC_HOLD': (15, 'int', 2, 600),      # s of silence before the car's own source comes back
+    # Siri on the steering wheel's voice button: held = CarPlay's Siri, pressed = the car's own voice command
+    # (section 12). Off until the car has proven it
+    'SIRI': (0, 'int', 0, 1),
+    'SIRI_HOLD_MS': (500, 'int', 200, 900), # a press this long is Siri's (the car's own long press: about 950 ms)
+    'SIRI_DUPLEX': (0, 'int', 0, 1),        # 1 = the microphone stays open while Siri speaks (no echo canceller)
     # docs/47: the switch back to host waits for a quiet USB link (at least MIN s, at most MAX s); a link
     # still busy at MAX is left in device mode (handed back once it is quiet)
     'PORT_QUIET_MIN': (8, 'int', 0, 60),
@@ -297,6 +302,7 @@ MENU_TOGGLES = (
     ('on-plug', 'CARPLAY_ON_PLUG', 'Auto-start on plug'),
     ('warm-boot', 'WARM_AT_BOOT', 'Prewarm at boot'),
     ('music', 'MUSIC', 'Enable audio relay'),
+    ('siri', 'SIRI', 'Siri on voice button'),
 )
 TOGGLE_KEYS = tuple([t[1] for t in MENU_TOGGLES])
 TOGGLE_BY_ID = dict([(t[0], t) for t in MENU_TOGGLES])

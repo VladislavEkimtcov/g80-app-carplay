@@ -577,6 +577,14 @@ def t_cpaudio_ends(tmp):
     time.sleep(1.0)
     check('player end 1' in lines, 'a player that cannot open the device is reported: %r' % lines)
     a.close()
+    err = os.path.join(tmp, 'noise.err')
+    noise = 'yes "ALSA lib pcm.c:2400:(snd1_pcm_wait_nocheck) Calling My Poll" | head -20000 >&2; echo busy >&2; exit 1'
+    a = M.LineProc('cpaudio', [exe, '--player', noise], None, lines.append, errlog=err)
+    a.start()
+    a.put('play 1')
+    time.sleep(1.0)
+    a.close()
+    check(open(err).read() == 'busy\n', 'the ALSA library\'s debug lines (24 KB a second on the unit) are not kept')
     a = M.LineProc('cpaudio', [exe, '--player', 'exec sleep 60'], None, lines.append)
     a.start()
     p = a.p

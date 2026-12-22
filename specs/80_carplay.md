@@ -40,6 +40,9 @@ apps/carplay/cp_warm.py     out-of-sight MSVDX prewarmer (§10): hidden window a
 apps/carplay/carplay_service.sh -> bin/carplay-service
 apps/carplay/cp_tp.py       the next street on the HUD: CAN-TP F0 via the micom manager's D-Bus call, run as meego
 apps/carplay/cp_music.py    music on the car's speakers (§11): source, song line, helpers; host-tested
+apps/carplay/cp_siri.py     Siri on the voice button (§12): when, and what goes back to the car; host-tested
+apps/carplay/lib/cpkeys.c   the voice button: grab, uinput stand-in, held or pressed (§12)
+apps/carplay/lib/cpsiri.c   Siri's sound: speakers and microphone, encrypted RTP both ways (§12)
 apps/carplay/cp_snd.py      its hand on the session bus, run as meego: main source, Jukebox text
 apps/carplay/lib/cpaudio.c  its mixer: decrypts the phone's audio, mixes directions over music, feeds aplay
 apps/carplay/hud_profile.txt HUD frame profile (kinds, approach, units) -> data/hud_profile.txt
@@ -453,3 +456,63 @@ pressed while the car's own source is already FM steps to the next band and is s
 
 Tests: `test_cp_music.py` (the relay against a scripted car, `cp_snd.py`'s allow-list, `cpaudio` with real encrypted
 packets into a real-time stand-in for `aplay`: level, byte order, ducking, losses; SETUP on the real receiver).
+
+1.5.0: the unit's ALSA library writes 24 KB of debug lines a second to `aplay`'s stderr, which went into a file in
+`/tmp` (20 MB of RAM): full after about 14 minutes. `lib/cperr.h` now passes on only the real messages, 40 at most.
+
+## 12. Siri on the steering wheel's voice button (1.5.0, 2026-12-22; host-tested and run in the emulator against the real Xorg, UISM, AppVR and MICOM manager, not yet on the car)
+
+**Off by default** (`SIRI=0`; MENU → `Siri on voice button`) until the car has proven it. While CarPlay runs:
+
+| The driver | Gets |
+|---|---|
+| holds the voice button (0.5 s) | CarPlay's Siri. Keep holding while you speak, or let go: both work |
+| presses it | the car's own voice command, as ever (it starts when the button is let go) |
+| presses or holds it while Siri is open | Siri again: it stops talking and listens |
+| uses it during a call or the car's own voice command | what the car does without us |
+| says "Hey Siri", or opens Siri on the iPhone | the same sound path, without the button |
+
+Siri is sound only when CarPlay is out of sight: the car's screen stays as it is.
+
+```
+voice button ──► lib/cpkeys ──pre, hold, up──► cp_siri.Siri ──requestSiri 1, 2, 3 (event channel)──► iPhone
+  (every other key goes through)                    │ mix 1 / mix 0            SETUP type 100 speechRecognition
+                                                    ▼                                       │
+                               cp_snd.py (meego) ──► MICOM 0x0112 01: voice channel         ▼
+car speakers ◄── aplay plughw:0,0 ◄── lib/cpsiri ◄── RTP, 16 kHz mono ───────────────── iPhone
+car microphone ─► arecord hw:1,0,3 ──► lib/cpsiri ──► RTP, 20 ms packets ──► the iPhone's dataPort
+```
+
+* **The button (cpkeys).** UISM starts the car's voice command on the button's *down* edge and Bluetooth Siri on the
+  MICOM's long-press pulse (0.95 s), so the press has to be held back. cpkeys grabs the button device and puts a uinput
+  stand-in in front of Xorg. The grab is taken only when Xorg reads the stand-in and no button is held, and given back
+  the same way. If its loop hangs, `alarm()` ends it; if CarPlay dies, its input closes; if the receiver hangs, every key
+  goes to the car after 6 s. In all cases the kernel frees the button.
+* **The order.** 0.25 s: "get ready" to the phone. 0.5 s: voice channel, microphone and speakers open, "button down". So
+  they are open when the phone's SETUP comes. Let go: "button up". No SETUP within 5 s: everything goes back.
+* **The car's voice channel** is the one its own voice command uses (`0x0112 01`). It takes the music down and is
+  the only channel `cp_snd.py` can open. It closes at the end of Siri, at the end of `cp_snd.py`'s input, and by itself
+  when it was not renewed for 15 s. The music relay (§11) keeps its source while Siri is open.
+* **The microphone** is opened as the factory's AppVR opens it: `hw:1,0,3`, S16_LE, 16 kHz, stereo, 1024 frames at a time,
+  the first 3 reads thrown away, left channel. The form Excursion 27 recorded in mono (14 bits, bit 14 noise) is
+  recognised by its sign bit and decoded. Then: high-pass at 110 Hz against road rumble, and a slow gain for quiet
+  speech (18 dB at most, on speech only). Before it, the codec clock is set as AppVR does (`/dev/gpio_ctl`, ioctl
+  `0x741b`; no other number is ever sent to that device).
+* **No echo canceller:** while Siri speaks for longer than 0.9 s the phone gets silence, until 0.1 s after its last
+  word. Chimes do not mute it, and a press opens it at once. `SIRI_DUPLEX=1` turns this off.
+* **Packets:** a counter is never used twice with one key, also when the stream is opened again; lost time stays lost in
+  the time stamps. The format is checked against a published test vector (steelbrain-carplay, MIT).
+* **When something is missing** (no helper, no microphone, no channel) the button stays the car's, or the phone gets
+  silence; the microphone is tried 3 times more. Nothing here can end the CarPlay session.
+* `Documents/carplay/siri_last.txt`: the last session's events, times and sound levels. No sound, no words, no keys.
+
+**What only the car can show:** that the voice channel brings the microphone to `hw:1,0,3` for us as it does for AppVR
+(strongly suggested, not measured with speech); the microphone's real level; that the phone answers `requestSiri`
+in this form; how loud Siri is; how much road noise is left.
+
+Known gaps: phone calls over CarPlay (type 100 `telephony`) are not taken. A game that wants the buttons for itself has
+to wait until the CarPlay session has ended.
+
+Tests: `test_cp_siri.py` (the controller against a scripted car and phone, the button's logic with random keys, `cpsiri`
+with a phone that decrypts, the whole receiver); `siri_emulator_e2e.sh` (the real UISM and Xorg: held, pressed, killed in
+the middle of a hold).

@@ -615,7 +615,7 @@ class Receiver(object):
                     A.log('timing reply: %r' % (e,))
 
     def audio_port(self, meta, key):
-        """audio_open hook (cp_music.Relay.open_stream): the UDP port of whoever plays this stream, or None."""
+        """audio_open hook (cp_music.Relay, cp_siri.Siri: open_stream): the UDP port of whoever plays this stream, or None."""
         if self.audio_open is None:
             return None
         try:
@@ -1063,6 +1063,8 @@ class Conn(object):
                     meta = {'type': ty, 'scid': scid, 'audioFormat': s.get('audioFormat'),
                             'audioType': s.get('audioType'), 'input': s.get('input')}
                     self.log('  audio stream %s: %r' % (label, meta))
+                    if s.get('input'):                    # Siri: our microphone goes to the phone's own port
+                        meta.update({'dataPort': s.get('dataPort'), 'peer': self.peer, 'in_key': in_key})
                     port = rx.audio_port(meta, out_key)
                     if port:                              # the music relay's own process reads it
                         resp.append({'type': ty, 'streamConnectionID': scid, 'dataPort': port})
