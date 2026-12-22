@@ -19,7 +19,7 @@ t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 shots=${1:-$t}
 mkdir -p "$t/tile/carplay/lib" "$t/tile/carplay/bin" "$t/tile/carplay/data" "$shots"
 B="$here/build/carplay"
-cp "$B"/lib/{cp_service,cp_tile,cp_app,cp_proto,qm_patch}.py "$t/tile/carplay/lib/"
+cp "$B"/lib/{cp_clock,cp_service,cp_tile,cp_app,cp_proto,qm_patch}.py "$t/tile/carplay/lib/"
 cp "$B/bin/carplay-service" "$t/tile/carplay/bin/"
 cp -r "$B/data/tile" "$B/data/config.txt" "$t/tile/carplay/data/"
 cp "$here/tile_e2e_guest.py" "$t/tile/"

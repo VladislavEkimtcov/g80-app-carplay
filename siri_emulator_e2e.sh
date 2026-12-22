@@ -15,8 +15,8 @@ emu="$G80_PLATFORM/emulator/g80emu"
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 mkdir "$t/siri"
 L="$here/build/carplay/lib"
-cp "$L"/{cp_siri,cp_music,cp_snd,cp_tp,dcard}.py "$L"/{cpsiri,cpkeys,libcpchacha.so} \
-   "$here"/{test_cp_siri,siri_e2e_guest}.py "$t/siri/"
+cp "$L"/{cp_clock,cp_siri,cp_music,cp_snd,cp_tp,dcard}.py "$L"/{cpsiri,cpkeys,libcpchacha.so} \
+   "$here"/{test_rt,test_cp_siri,siri_e2e_guest}.py "$t/siri/"
 # the guest has no gzip: one zlib file, unpacked by its Python
 (cd "$t" && COPYFILE_DISABLE=1 tar --format ustar -cf siri.tar siri)
 python3 -c "import sys, zlib; open(sys.argv[2], 'wb').write(zlib.compress(open(sys.argv[1], 'rb').read(), 9))" "$t/siri.tar" "$t/siri.z"

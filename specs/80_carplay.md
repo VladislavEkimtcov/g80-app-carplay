@@ -553,7 +553,7 @@ Tests: `test_cp_tile.py` (decisions, the list from the log, the supervisor with 
 `tile_emulator_e2e.sh` (23 checks: shown, tapped, the car's list again, language change, update, music on the Jukebox,
 helper killed, service killed, switched off, and the car's seven files unchanged).
 
-## 14. A whole drive in one session (1.6.1, 2026-12-22; host-tested, not yet on the car)
+## 14. A whole drive in one session (1.6.1, 2026-12-22; host-tested, run on the unit's software in the emulator, not yet on the car)
 
 Since the bad cable guard (1.3.0) one engine, one viewer and often one receiver live as long as the drive, on a unit
 whose `/tmp` is a 20 MB RAM disk everybody shares. Rules, each from a fault found in this code:
@@ -578,6 +578,12 @@ whose `/tmp` is a 20 MB RAM disk everybody shares. Rules, each from a fault foun
 * **The reverse camera is looked for by asking X each time** (`cp_view.camera_viewable`): names kept per window id
   could miss a camera window that was named after it appeared.
 * **UISM's staged update is taken whole**: `cp_app.take_route` waits until the file has been still for 1 s.
+* **A kernel setting may never answer.** `g80usb` read `dh_car_model` at import; all module parameters wait behind one
+  kernel lock, and a waiting reader cannot be killed (seen in the emulator; the car has always answered at once). A
+  child reads it now, 2 s at most, else the known port 1-1.
 * The viewer may be restarted three times in a row, not three times in a drive (counted afresh after 60 s).
 
 Tests: `lib/test_leaks.py`, `test_cp_clock.py`, `test_carplay.py` (`test_guards`), `test_cp_service.py` (`test_route`).
+In the emulator (Python 2.6.4, 2026-12-22): `test_leaks.py` with the linked `cpstream` (`CPSTREAM=<file>`), waits of 6 s
+over clock steps of +10 and -26 years, `service_emulator_e2e.sh` 18/18, `tile_emulator_e2e.sh` 23/23,
+`siri_emulator_e2e.sh` 14/14.

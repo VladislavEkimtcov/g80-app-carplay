@@ -4,9 +4,12 @@
 Talks to devices on the host-mode port through usbfs control transfers.
 No libusb needed.
 """
+import cp_clock  # noqa: F401  first: time.time() is monotonic from here on
 import ctypes
 import glob
 import os
+import subprocess
+import time
 
 APPLE_VID = '05ac'
 
@@ -49,12 +52,24 @@ def _read(path):
 # iPodUsbPort2 = "2-1"). The owner's car reports 17, so its console port is 1-1 on EHCI
 # 02:02.1 (car run 2026-11-16, docs/13 section 12). Only the console port has the role
 # switch, and the factory iPod software ignores a phone anywhere else.
-def _front_port():
+CAR_MODEL = '/sys/module/micom/parameters/dh_car_model'
+
+
+def _front_port(path=CAR_MODEL, secs=2.0):
+    """Read by a child with a deadline: every module parameter hangs behind one kernel lock, and a reader that
+    waits for it can neither go on nor be killed (the emulator does that; the car answers at once). No answer:
+    1-1, the owner's car."""
     try:
-        with open('/sys/module/micom/parameters/dh_car_model') as f:
-            return '2-2' if f.read().strip() == '0' else '1-1'
+        p = subprocess.Popen(['cat', path], stdout=subprocess.PIPE, stderr=open(os.devnull, 'w'), close_fds=True)
     except (IOError, OSError):
-        return '1-1'    # default to 1-1 matching the car and aligned emulator (vehicle type 17)
+        return '1-1'
+    end = time.time() + secs
+    while p.poll() is None:
+        if time.time() > end:
+            p.stdout.close()
+            return '1-1'
+        time.sleep(0.01)
+    return '2-2' if p.stdout.read().strip() == b'0' else '1-1'
 
 
 FRONT_PORT = _front_port()

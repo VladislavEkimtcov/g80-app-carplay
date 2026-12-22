@@ -91,7 +91,7 @@ sys.path.insert(0, %(here)r)
 import x15_live as L
 u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 u.bind(('127.0.0.1', 0))
-os.set_inheritable(u.fileno(), True)
+if hasattr(os, 'set_inheritable'): os.set_inheritable(u.fileno(), True)
 fd = int(sys.argv[1])
 p = subprocess.Popen([%(exe)r, '--fd', str(fd), '--key', '00' * 32, '--fifo', %(tmp)r + '/f', '--stats', %(tmp)r + '/s'],
                      close_fds=False, preexec_fn=(lambda: L.keep_only(fd)) if sys.argv[2] == '1' else None)
@@ -104,7 +104,8 @@ time.sleep(60)
 def orphan(tmp, exe, keep):
     """A receiver killed while cpstream waits for a phone that is gone. Returns (cpstream ended, port free)."""
     a, b = socket.socketpair()
-    os.set_inheritable(b.fileno(), True)
+    if hasattr(os, 'set_inheritable'):     # Python 2.6 children inherit everything
+        os.set_inheritable(b.fileno(), True)
     p = subprocess.Popen([sys.executable, '-c', ORPHAN % {'here': here, 'exe': exe, 'tmp': tmp}, str(b.fileno()),
                           '1' if keep else '0'], stdout=subprocess.PIPE, close_fds=False)
     pid, port = [int(x) for x in p.stdout.readline().split()]
@@ -165,7 +166,8 @@ def guardian(tmp, secs, kill):
         except OSError:
             return True
     end = wait(gone, 6)
-    p.kill()
+    if p.poll() is None:
+        p.kill()
     p.wait()
     return os.path.exists(mark), end
 
@@ -175,12 +177,25 @@ def main():
     try:
         directions(tmp, 25)
         exe = os.path.join(tmp, 'cpstream')
-        subprocess.check_call(['cc', '-O2', '-Wall', '-Werror', '-o', exe, os.path.join(here, 'cpstream.c'),
-                               os.path.join(here, 'cpchacha.c'), '-lpthread'])
+        if os.environ.get('CPSTREAM'):         # on the unit: the linked one (its gcc cannot compile)
+            shutil.copy(os.environ['CPSTREAM'], exe)
+        else:
+            subprocess.check_call(['cc', '-O2', '-Wall', '-Werror', '-o', exe, os.path.join(here, 'cpstream.c'),
+                                   os.path.join(here, 'cpchacha.c'), '-lpthread'])
         os.mkfifo(os.path.join(tmp, 'f'))
         started, at_once, ended = orphan(tmp, exe, True)
         check(started and at_once, 'killed receiver: its ports are free at once', repr((started, at_once)))
         check(ended, 'killed receiver: cpstream ends by itself')
+        import g80usb
+        os.mkfifo(os.path.join(tmp, 'hangs'))
+        for name, text in (('car', '17\n'), ('old', '0\n')):
+            f = open(os.path.join(tmp, name), 'w')
+            f.write(text)
+            f.close()
+        t0 = time.time()
+        got = [g80usb._front_port(os.path.join(tmp, n), 0.5) for n in ('car', 'old', 'none', 'hangs')]
+        check(got == ['1-1', '2-2', '1-1', '1-1'] and time.time() - t0 < 3,
+              'a kernel setting that never answers does not hang us', repr(got))
         got = guardian(tmp, 1, False), guardian(tmp, 4, True)
         check(got == ((True, True), (False, True)),
               'port guardian: acts for a hung role switch, ends with a killed one', repr(got))
