@@ -19,6 +19,12 @@ and the steering wheel stay with the car (UISM).
 Without a launcher that knows "park" (older than 1.2.0) BACK only answers back-handled: HOME still works.
 
 Test hooks: CP_ENGINE_CMD (the engine command, instead of the sudo route), G80_HEADLESS (no screen).
+
+The route is shared with the car: UISM copies a card's AppUpgrade to /tmp/AppUpgrade when it FINDS the card
+(boot or insert) and runs that copy only when the owner presses OK or Update, minutes later. take_route()
+sets such a staged update aside (/tmp/g80carplay_staged_AppUpgrade) and cp_root.sh puts it back as its first
+act, so CarPlay never leaves the owner's Update button with nothing to run (car 2026-12-21: the boot prime
+replaced the staged installer and UISM's OK ran nothing, exitCode=1). One use at a time (/tmp lock file).
 """
 import errno
 import fcntl
@@ -120,8 +126,91 @@ def run_short(cmd, timeout=5.0):
     return p.returncode
 
 
+ROUTE = '/tmp/AppUpgrade'                          # the factory sudoers' root path (spec 70 section 10 item 7)
+ROUTE_KEEP = '/tmp/g80carplay_staged_AppUpgrade'    # a card update UISM staged there; cp_root.sh puts it back
+ROUTE_LOCK = '/tmp/g80carplay_route.lock'
+ROUTE_MARK = b'# CarPlay app root helper'           # cp_root.sh's second line
+_route_fd = [None]
+
+
+def route_is_ours(path=None):
+    """True when the route holds cp_root.sh (ours), False when it is missing or anything else."""
+    try:
+        f = open(path or ROUTE, 'rb')
+        try:
+            head = f.read(256)
+        finally:
+            f.close()
+    except (IOError, OSError):
+        return False
+    return ROUTE_MARK in head
+
+
+def take_route(root_sh, wait=10.0):
+    """Put cp_root.sh at the route for ONE `sudo -n /tmp/AppUpgrade ...`; then call release_route().
+    A card update UISM staged there is copied aside first (never overwritten: no copy, no route).
+    Returns None, or the reason the route cannot be used now."""
+    try:
+        fd = os.open(ROUTE_LOCK, os.O_RDWR | os.O_CREAT, 0o666)
+    except OSError as e:
+        return 'no route lock (%s)' % (e,)
+    end = time.time() + wait
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except (IOError, OSError):
+            if time.time() >= end:
+                os.close(fd)
+                return 'the route is busy'
+            time.sleep(0.05)
+    _route_fd[0] = fd
+    if os.path.lexists(ROUTE) and not route_is_ours():
+        if run_short(['sudo', '-n', '/bin/cp', '-p', ROUTE, ROUTE_KEEP]) != 0 or not same_file(ROUTE, ROUTE_KEEP):
+            release_route(0)
+            return 'a card update is waiting in the route'
+    if run_short(['sudo', '-n', '/bin/cp', root_sh, ROUTE]) != 0:
+        if os.path.exists(ROUTE_KEEP) and not os.path.lexists(ROUTE):
+            run_short(['sudo', '-n', '/bin/cp', '-p', ROUTE_KEEP, ROUTE])
+        release_route(0)
+        return 'the route is not available'
+    if not route_is_ours():                        # UISM staged a card in between: run nothing of it
+        release_route(0)
+        return 'a card update was staged just now'
+    return None
+
+
+def release_route(wait=5.0):
+    """After the sudo child started (or did not): wait until cp_root.sh gave the name back (removed, or the
+    staged update restored), then unlock. Safe to call when nothing is held."""
+    fd = _route_fd[0]
+    if fd is None:
+        return
+    end = time.time() + wait
+    while route_is_ours() and time.time() < end:
+        time.sleep(0.05)
+    _route_fd[0] = None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def same_file(a, b):
+    try:
+        fa, fb = open(a, 'rb'), open(b, 'rb')
+        try:
+            return fa.read() == fb.read()
+        finally:
+            fa.close()
+            fb.close()
+    except (IOError, OSError):
+        return False
+
+
 def engine_command(app_dir, args):
-    """(argv, None) to start the engine, or (None, reason shown on the screen)."""
+    """(argv, None) to start the engine, or (None, reason shown on the screen). With the sudo route the
+    caller calls release_route() right after starting argv (or failing to)."""
     test = os.environ.get('CP_ENGINE_CMD', '')
     if test:
         return test.split() + args, None
@@ -130,9 +219,12 @@ def engine_command(app_dir, args):
         return ['/bin/bash', root_sh] + args, None
     if update_running():
         return None, 'A card update is running. Try again after it.'
-    if run_short(['sudo', '-n', '/bin/cp', root_sh, '/tmp/AppUpgrade']) != 0:
+    why = take_route(root_sh)
+    if why == 'the route is not available':
         return None, 'This car does not let CarPlay start here.'
-    return ['sudo', '-n', '/tmp/AppUpgrade'] + args, None
+    if why:
+        return None, 'A card update is waiting. Try again in a moment.'
+    return ['sudo', '-n', ROUTE] + args, None
 
 
 # ------------------------------------------------------------------ the screen (GTK, inside G80_WID)
@@ -313,10 +405,12 @@ class App(object):
             self.eng = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=open(os.devnull, 'w'), close_fds=True)
         except Exception as e:
+            release_route(0)
             self.log('engine start failed: %r' % (e,))
             self.show('error', 'CarPlay could not start.')
             self.eng = None
             return
+        release_route()
         nonblock(self.eng.stdout.fileno())
         self.eng_lines = Lines(self.eng.stdout.fileno())
         self.log('engine pid %d (%s)' % (self.eng.pid, cmd[0]))

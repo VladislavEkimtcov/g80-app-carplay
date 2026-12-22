@@ -9,7 +9,13 @@
 # root). It frees the factory updater's name at once, copies the engine into RAM and execs it there, so
 # pulling the card never pulls files from under the running engine (docs/34 section 0). The engine's
 # stdin/stdout stay cp_app.py's pipes (sudo passes fds 0-2). Nothing is written to the unit's flash.
-case "$0" in /tmp/AppUpgrade) rm -f /tmp/AppUpgrade ;; esac
+# A card update UISM staged in /tmp/AppUpgrade before we took the route (cp_app.take_route set it aside) goes
+# back first, so the owner's OK / Update still runs it (car 2026-12-21); otherwise the name is freed.
+# CP_ROUTE / CP_ROUTE_KEEP: host tests only (sudo drops them on the car).
+ROUTE=${CP_ROUTE:-/tmp/AppUpgrade}; ROUTE_KEEP=${CP_ROUTE_KEEP:-/tmp/g80carplay_staged_AppUpgrade}
+if [ "$0" = "$ROUTE" ]; then
+    if [ -f "$ROUTE_KEEP" ]; then mv -f "$ROUTE_KEEP" "$ROUTE" || rm -f "$ROUTE"; else rm -f "$ROUTE"; fi
+fi
 PATH=/sbin:/bin:/usr/sbin:/usr/bin
 export LANG=C LC_ALL=C
 BASE=${CP_RUN_BASE:-/tmp/g80carplay}      # CP_RUN_BASE: host tests only (sudo drops it on the car)

@@ -548,10 +548,104 @@ def test_live(base):
     L.done()
 
 
+def test_route(base):
+    """The root route is shared with UISM: a card update staged in /tmp/AppUpgrade survives CarPlay's use of
+    it (car 2026-12-21: the boot prime replaced the staged installer, the owner's OK then ran nothing)."""
+    import fcntl
+    import cp_app as A
+    d = os.path.join(base, 'route')
+    os.makedirs(d)
+    route, keep, lock = os.path.join(d, 'AppUpgrade'), os.path.join(d, 'staged'), os.path.join(d, 'lock')
+    root_sh = os.path.join(HERE, 'cp_root.sh')
+    saved = (A.ROUTE, A.ROUTE_KEEP, A.ROUTE_LOCK, A.run_short)
+    A.ROUTE, A.ROUTE_KEEP, A.ROUTE_LOCK = route, keep, lock
+    calls = []
+    fail_on = []
+
+    def fake_sudo(cmd, timeout=5.0):        # `sudo -n /bin/cp [-p] a b` done here as a plain copy
+        calls.append(cmd)
+        if cmd[:3] != ['sudo', '-n', '/bin/cp']:
+            return 1
+        args = [a for a in cmd[3:] if a != '-p']
+        if any([f(args) for f in fail_on]) or not os.path.exists(args[0]):
+            return 1
+        shutil.copyfile(args[0], args[1])
+        os.chmod(args[1], 0o755)
+        return 0
+    A.run_short = fake_sudo
+
+    def run_helper():                        # what `sudo -n /tmp/AppUpgrade g80carplay-prime <bad dir>` does first
+        env = dict(os.environ, CP_ROUTE=route, CP_ROUTE_KEEP=keep)
+        return subprocess.call(['bash', '-c', 'exec -a "$0" bash "$0" g80carplay-prime /nowhere', route],
+                               env=env, stdout=open(os.devnull, 'w'), stderr=open(os.devnull, 'w'))
+    try:
+        staged = b'#!/bin/bash\n# G80 Apps: checked installer (staged by UISM)\n'
+        open(route, 'wb').write(staged)
+        why = A.take_route(root_sh)
+        check('route: staged update set aside, ours in place', why is None and A.route_is_ours()
+              and open(keep, 'rb').read() == staged, repr(why))
+        rc = run_helper()
+        A.release_route(2)
+        check('route: the helper put the staged update back', rc == 2 and open(route, 'rb').read() == staged
+              and not os.path.exists(keep), 'rc=%r' % rc)
+        check('route: lock released', A._route_fd[0] is None)
+
+        os.unlink(route)
+        why = A.take_route(root_sh)
+        rc = run_helper()
+        A.release_route(2)
+        check('route: nothing staged -> the name is freed', why is None and not os.path.lexists(route)
+              and not os.path.exists(keep), repr(why))
+
+        open(route, 'wb').write(staged)
+        fail_on[:] = [lambda a: a[1] == keep]
+        why = A.take_route(root_sh)
+        check('route: cannot set the update aside -> refused, update untouched',
+              why and open(route, 'rb').read() == staged and A._route_fd[0] is None, repr(why))
+        fail_on[:] = []
+
+        fail_on[:] = [lambda a: a[0] == root_sh]
+        why = A.take_route(root_sh)
+        check('route: our copy fails -> refused, staged update still in place',
+              why and open(route, 'rb').read() == staged and A._route_fd[0] is None, repr(why))
+        fail_on[:] = []
+
+        def uism_wins(a):                    # UISM stages a card between our copy and our check
+            if a[1] == route and a[0] == root_sh:
+                open(route, 'wb').write(staged)
+                return True
+            return False
+        A.run_short = lambda cmd, timeout=5.0: (0 if uism_wins([x for x in cmd[3:] if x != '-p'])
+                                                 else fake_sudo(cmd, timeout))
+        why = A.take_route(root_sh)
+        check('route: update staged in between -> nothing runs', why and open(route, 'rb').read() == staged, repr(why))
+        A.run_short = fake_sudo
+
+        held = os.open(lock, os.O_RDWR | os.O_CREAT)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        t0 = time.time()
+        why = A.take_route(root_sh, wait=0.3)
+        check('route: one use at a time (busy lock -> refused)', why == 'the route is busy'
+              and time.time() - t0 < 2 and open(route, 'rb').read() == staged, repr(why))
+        os.close(held)
+
+        os.environ['CP_ENGINE_CMD'] = ''
+        try:
+            cmd, why = A.engine_command(os.path.dirname(os.path.dirname(root_sh)) + '/nope', ['g80carplay'])
+        finally:
+            del os.environ['CP_ENGINE_CMD']
+        check('route: engine_command with a missing helper refuses and keeps the update',
+              cmd is None and open(route, 'rb').read() == staged, repr((cmd, why)))
+    finally:
+        A.ROUTE, A.ROUTE_KEEP, A.ROUTE_LOCK, A.run_short = saved
+        A.release_route(0)
+
+
 def main():
     base = tempfile.mkdtemp(prefix='cp_service_test.')
     try:
         test_pure(base)
+        test_route(base)
         test_live(base)
     finally:
         shutil.rmtree(base, ignore_errors=True)

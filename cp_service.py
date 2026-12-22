@@ -600,6 +600,7 @@ class Primer(object):
         if storage:
             self.log.add('boot prime: a USB storage device is on the console port: the port is left to the car '
                          '(no port prime); the RAM stage is still made')
+        routed = False
         if self.cmd:
             cmd = self.cmd.split() + args
         else:
@@ -611,10 +612,12 @@ class Primer(object):
             if os.getuid() == 0:
                 cmd = ['/bin/bash', root_sh] + args
             else:
-                if cp_app.run_short(['sudo', '-n', '/bin/cp', root_sh, '/tmp/AppUpgrade']) != 0:
-                    self.log.add('boot prime: the root route is not available: skipped')
+                why = cp_app.take_route(root_sh)
+                if why:
+                    self.log.add('boot prime: %s: skipped' % why)
                     return
-                cmd = ['sudo', '-n', '/tmp/AppUpgrade'] + args
+                cmd = ['sudo', '-n', cp_app.ROUTE] + args
+                routed = True
         try:
             devnull = open(os.devnull, 'w')
             try:
@@ -623,8 +626,12 @@ class Primer(object):
             finally:
                 devnull.close()
         except (IOError, OSError) as e:
+            if routed:
+                cp_app.release_route(0)
             self.log.add('boot prime: start failed: %r' % (e,))
             return
+        if routed:
+            cp_app.release_route()
         self.t0 = now
         self.log.add('boot prime started (pid %d)' % self.proc.pid)
 
