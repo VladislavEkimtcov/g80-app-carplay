@@ -31,6 +31,7 @@ Commands:
 
 Nothing here is persistent: a head-unit restart returns the port to host mode.
 """
+import cp_clock  # noqa: F401  (first: time.time() never jumps)
 import glob
 import os
 import select
@@ -244,6 +245,7 @@ class EventReader(threading.Thread):
             except OSError:
                 break
             if not b:
+                time.sleep(0.05)
                 continue
             c = bytearray(b)[0]
             self.events.append((time.time(), chr(c)))
@@ -265,13 +267,20 @@ class EventReader(threading.Thread):
 
 def start_guardian(seconds):
     """Fork a watchdog that forces host mode after <seconds> no matter what
-    happens to the main process. Returns its pid."""
+    happens to the main process. Returns its pid. A main process that is gone (killed by the engine, which
+    then hands the port back itself) needs no watchdog: left alone it would switch the port a day later, in
+    the middle of another session."""
+    parent = os.getpid()
     pid = os.fork()
     if pid:
         return pid
     try:
         signal.signal(signal.SIGTERM, lambda *a: os._exit(0))
-        time.sleep(seconds)
+        end = time.time() + seconds
+        while time.time() < end:
+            time.sleep(min(2.0, max(0.0, end - time.time())))
+            if os.getppid() != parent:
+                os._exit(0)
         try:
             to_host()
         except Exception:

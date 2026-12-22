@@ -43,7 +43,9 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/time.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 
@@ -54,11 +56,23 @@ int cp_aead_decrypt(const uint8_t key[32], const uint8_t nonce[12], const uint8_
 #define MAX_BODY (8u << 20)
 
 /* ------------------------------------------------------------------ helpers */
+/* The same clock as cp_clock.py: monotonic, from the same base (the unit sets its wall clock from MICOM
+ * while we run, 16 years in one step on 2026-12-09); the receiver compares last_frame with its own. */
+#define CLOCK_BASE 1000000000.0
+static void mono(struct timespec *ts)
+{
+#ifdef __linux__
+    syscall(SYS_clock_gettime, CLOCK_MONOTONIC, ts);        /* glibc 2.15 has the function in librt */
+#else
+    clock_gettime(CLOCK_MONOTONIC, ts);
+#endif
+}
+
 static double now_s(void)
 {
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    return tv.tv_sec + tv.tv_usec / 1e6;
+    struct timespec ts;
+    mono(&ts);
+    return CLOCK_BASE + ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
 static int hexkey(const char *h, uint8_t out[32])
@@ -367,9 +381,13 @@ static void *writer(void *arg)
             kick_locked();
             if (Q.head || Q.quit)
                 break;
-            struct timeval tv;                          /* not clock_gettime: librt on glibc 2.15 */
-            gettimeofday(&tv, NULL);
-            struct timespec ts = {tv.tv_sec + 1, tv.tv_usec * 1000};
+            struct timespec ts;
+#ifdef __linux__
+            mono(&ts);                                  /* Q.cv waits on this clock (main) */
+#else
+            clock_gettime(CLOCK_REALTIME, &ts);
+#endif
+            ts.tv_sec++;
             pthread_cond_timedwait(&Q.cv, &Q.mu, &ts);
         }
         if (Q.quit) {
@@ -457,9 +475,11 @@ static void write_stats(const char *state)
 
 static void *stats_loop(void *arg)
 {
-    (void)arg;
+    pid_t parent = *(pid_t *)arg;
     for (;;) {
         sleep(1);
+        if (getppid() != parent)                        /* the receiver was killed: nobody else ends us while */
+            _exit(3);                                   /* the read waits on a phone that is gone */
         pthread_mutex_lock(&Q.mu);
         int quit = Q.quit;
         pthread_mutex_unlock(&Q.mu);
@@ -647,9 +667,17 @@ int main(int argc, char **argv)
     sa.sa_handler = on_usr1;
     sa.sa_flags = SA_RESTART;
     sigaction(SIGUSR1, &sa, NULL);
+#ifdef __linux__
+    pthread_condattr_t ca;
+    pthread_condattr_init(&ca);
+    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+    pthread_cond_init(&Q.cv, &ca);
+#endif
+    static pid_t parent;
+    parent = getppid();
     pthread_t tw, ts;
     pthread_create(&tw, NULL, writer, NULL);
-    pthread_create(&ts, NULL, stats_loop, NULL);
+    pthread_create(&ts, NULL, stats_loop, &parent);
     int rc = frame_loop(in, key, sink_queue, NULL, save_fd, save_max);
     for (int i = 0; i < 50; i++) {                      /* let the decoder take what is queued: <= 0.5 s */
         pthread_mutex_lock(&Q.mu);

@@ -28,6 +28,7 @@ import errno
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -39,6 +40,7 @@ SRC_DIRS = [HERE, os.path.join(HERE, 'lib'), os.path.join(_PLAT, 'sdk', 'python'
 for _p in SRC_DIRS:
     if os.path.isdir(_p) and _p not in sys.path:
         sys.path.append(_p)
+import cp_clock  # noqa: E402,F401  (before our other modules: time.time() never jumps)
 import cp_proto as P  # noqa: E402
 import x15_common as common  # noqa: E402
 
@@ -90,6 +92,27 @@ def touch(path):
         open(path, 'a').close()
     except Exception:
         pass
+
+
+GUARD_S = 30
+GUARD_CAP = 256 * 1024
+GUARD_FREE = 3 * 1024 * 1024
+
+
+def tmp_files(dirs):
+    """[(folder, size, path)] of the regular files under dirs (no links, no FIFOs)."""
+    out = []
+    for top in dirs:
+        for d, _subs, names in os.walk(top):
+            for n in names:
+                p = os.path.join(d, n)
+                try:
+                    st = os.lstat(p)
+                except OSError:
+                    continue
+                if stat.S_ISREG(st.st_mode):
+                    out.append((d, st.st_size, p))
+    return out
 
 
 def read_results(path):
@@ -210,6 +233,7 @@ class Session(object):
         self.pw = None                   # (viewer pre-warm state, decoded pictures counted, s): Excursion 25
         self.pw_clip = None
         self.view_restarts = 0
+        self.view_t = now                # its last restart
         self.rx_t = None                 # when the receiver was started
         self.overlapped = False          # the receiver was started with the viewer (OVERLAP=1)
         self.rx_retried = False
@@ -695,9 +719,12 @@ class Session(object):
             self.ncm_up = True
             self.times.mark('ncm', now)
             e.run_quiet([e.ifconfig, 'ncm0', 'up'])
+        if self.view_restarts and e.viewer_alive() and now - self.view_t > 60:
+            self.view_restarts = 0           # three in a row are the limit, not three in a whole drive
         if e.fg and not e.viewer_alive():
             if self.view_restarts < 3:
                 self.view_restarts += 1
+                self.view_t = now
                 self.log('viewer gone while in front: restart %d' % self.view_restarts)
                 e.start_viewer(prewarm=False)
         st = common.read_kv(e.status_path)
@@ -1179,6 +1206,7 @@ class Engine(object):
         self.app_dir, self.data_dir = app_dir, data_dir
         self.wid, self.w, self.h = wid, w, h
         self.run_dir = os.environ.get('CP_RUN_DIR') or os.path.dirname(HERE)
+        self.guard_t, self.guard_low = 0, False
         self.pidfile = os.path.join(os.path.dirname(self.run_dir), 'engine.pid')   # /tmp/g80carplay/engine.pid
         self.t = os.path.join(self.run_dir, 't')
         self.out = os.path.join(self.run_dir, 'out')
@@ -1391,10 +1419,39 @@ class Engine(object):
             self.drain_fd = None
         if self.no_view:              # no viewer (host tests): the engine drains the FIFO itself
             self.drain_fd = os.open(self.fifo, os.O_RDWR | os.O_NONBLOCK)
+        self.env['X15_FORENSICS'] = '%d' % (self.cfg['REPORT'] == 1)      # nobody would read them
         if self.cfg['REPORT'] == 1:
             self.env['X15_LOG_UNTIL'] = str(int(time.time()) + self.cfg['LOG_SECS'])
         else:
             self.env['X15_LOG_UNTIL'] = '1'
+
+    def ram_guard(self, now):
+        """/tmp is a 20 MB RAM disk shared by the whole head unit, and a session lasts as long as the drive:
+        no file of ours there may grow without end, whatever writes it. Every 30 s: a file over the cap is
+        emptied, and little free space is logged once with the biggest files, whoever owns them."""
+        if now < self.guard_t:
+            return
+        self.guard_t = now + GUARD_S
+        cap = GUARD_CAP * (16 if self.cfg['REPORT'] == 1 else 1)
+        for d, size, path in tmp_files([self.t, self.out]):
+            if size > cap:
+                try:
+                    f = open(path, 'r+')
+                    f.truncate(0)
+                    f.close()
+                except (IOError, OSError):
+                    continue
+                self.log('ram guard: %s was %d KB: emptied' % (os.path.basename(path), size // 1024))
+        try:
+            v = os.statvfs(self.run_dir)
+            free = v.f_bavail * v.f_frsize
+        except OSError:
+            return
+        if free < GUARD_FREE and not self.guard_low:
+            top = sorted(tmp_files(['/tmp']), key=lambda x: -x[1])[:5]
+            self.log('ram guard: only %d KB free in /tmp; biggest: %s' % (
+                free // 1024, ', '.join(['%s %d KB' % (p, s // 1024) for _d, s, p in top])))
+        self.guard_low = free < GUARD_FREE * 2 if self.guard_low else free < GUARD_FREE
 
     # -- the phone
     def phone_present(self):
@@ -1522,11 +1579,16 @@ class Engine(object):
     def start_roleswitch(self):
         if self.sim:
             return None
+        path = os.path.join(self.out, 'roleswitch', 'session.txt')
+        try:                                   # one log per run: the bad cable guard starts many in one session,
+            os.rename(path, path[:-4] + '_prev.txt')      # and an old RESULT line must not answer for a new run
+        except OSError:
+            pass
         cmd = self.py('roleswitch.py') + ['session', '--hold', str(HOLD), '--no-tty', '--ncm-down',
                                           '--quiet', '%d,%d' % (self.cfg['PORT_QUIET_MIN'], self.cfg['PORT_QUIET_MAX']),
                                           '--busy-leave',
                                           '--stop-file', os.path.join(self.t, 'switch_back'),
-                                          '--log', os.path.join(self.out, 'roleswitch', 'session.txt')]
+                                          '--log', path]
         return Proc('roleswitch', cmd, self.env, stdout=self.report_file(os.path.join('roleswitch', 'session_stdout.txt')),
                     log=self.log)
 
@@ -1638,7 +1700,7 @@ class Engine(object):
 
     def wait_old_engine(self):
         old = read_pid(self.pidfile)
-        if old and old != os.getpid() and pid_alive(old):
+        if old and old != os.getpid() and P.engine_running(old):
             self.log('an older engine (pid %d) is still running: asking it to end' % old)
             self.set_word('closing', 'Closing the last session')
             try:
@@ -1646,9 +1708,9 @@ class Engine(object):
             except OSError:
                 pass
             end = time.time() + 90                  # its teardown: receiver 10 s + switch back 60 s + host 30 s
-            while pid_alive(old) and time.time() < end:
+            while P.engine_running(old) and time.time() < end:
                 time.sleep(0.5)
-            if pid_alive(old):
+            if P.engine_running(old):
                 self.log('older engine still alive after 90 s: kill -9')
                 try:
                     os.kill(old, signal.SIGKILL)
@@ -1906,6 +1968,7 @@ class Engine(object):
                     self.sess = Session(self, now)
                     self.log('session start (in front: %s)' % self.fg)
             self.port_tick(now)
+            self.ram_guard(now)
             self.view_events()
             if self.trial is not None:
                 self.trial.tick(now)

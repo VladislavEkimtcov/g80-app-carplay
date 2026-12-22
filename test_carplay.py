@@ -292,8 +292,27 @@ def test_port_pure():
                                          (True, 'running', False, True, False), (True, 'running', True, False, False),
                                          (True, 'running', True, True, True), (True, 'running', True, True, None))]
           == ['stop'] * 6, 'park: off / no decoder / no window / no picture yet / camera up / camera unknown -> stop')
-    check(CV.camera_viewable([('x', 2), ('AppCamera', 0)]) is False and CV.camera_viewable([('AppCamera', 2)]),
-          'camera: only a viewable AppCamera window counts')
+    class FakeX(object):
+        def __init__(self, wins):
+            self.wins = wins
+
+        def children(self):
+            return sorted(self.wins)
+
+        def attrs(self, w):
+            state = self.wins[w][1]
+            return type('A', (object,), {'map_state': state}) if state is not None else None
+
+        def name(self, w):
+            return self.wins[w][0]
+    fx = FakeX({1: ('x', 2), 2: ('AppCamera', 0), 3: ('AppCamera', None)})
+    check(CV.camera_viewable(fx) is False, 'camera: only a viewable AppCamera window counts')
+    fx.wins[4] = ('', 2)
+    first = CV.camera_viewable(fx)
+    fx.wins[4] = ('AppCamera', 2)
+    check(first is False and CV.camera_viewable(fx) is True, 'camera: a window named after it appeared is seen')
+    fx.wins = {1: ('AppCamera', 2)}
+    check(CV.camera_viewable(fx) is True, 'camera: a window that got the id of another one is seen')
     # docs/47 section 10: after reverse the window is moved out of CP_WID and back once the camera is gone
     R = CV.camera_refresh_due
     check(R(True, True, True, 'running', False) is True, 'after reverse: refresh once in front, decoder running, camera gone')
@@ -361,6 +380,59 @@ def test_port_pure():
           'test screen: instruction, Step n of N, live countdown (%r)' % (hint,))
     check(P.parse_engine_line('state test %s' % P.trial_text(0, 8))[1] == 'test'
           and P.parse_engine_line('state replug')[1] == 'replug', 'engine lines: test / replug words accepted')
+
+
+def test_guards():
+    """What only a long drive shows: the RAM disk, a pid that belongs to somebody else now."""
+    import cp_engine as CE
+    tmp = tempfile.mkdtemp(prefix='cpguard')
+    saved = P.PROC, CE.GUARD_FREE
+    try:
+        P.PROC = os.path.join(tmp, 'proc')
+        me = os.path.join(P.PROC, '%d' % os.getpid())
+        os.makedirs(me)
+        os.makedirs(os.path.join(P.PROC, 'self'))
+        got = []
+        for cmd in (b'python\0/tmp/g80carplay/run.5/lib/cp_engine.py\0', b'/app/bin/AppMediaPlayer\0',
+                    b'/bin/bash\0/tmp/AppUpgrade\0g80carplay\0/navi/g80apps/carplay\0'):
+            with open(os.path.join(me, 'cmdline'), 'wb') as f:
+                f.write(cmd)
+            got.append(P.engine_running(os.getpid()))
+        os.remove(os.path.join(me, 'cmdline'))
+        check(got == [True, False, True] and not P.engine_running(os.getpid()) and not P.engine_running(0),
+              'engine pid: only a CarPlay engine counts, a reused pid does not' + ': %r' % (got,))
+        e = object.__new__(CE.Engine)
+        e.run_dir, e.t, e.out = tmp, os.path.join(tmp, 't'), os.path.join(tmp, 'out')
+        os.makedirs(e.t)
+        os.makedirs(os.path.join(e.out, 'streams'))
+        e.cfg, e.guard_t, e.guard_low, lines = {'REPORT': 0}, 0, False, []
+        e.log = lines.append
+        big, small = os.path.join(e.out, 'streams', 'x.pcm'), os.path.join(e.t, 'status')
+        log = open(big, 'ab')
+        log.write(b'x' * (CE.GUARD_CAP + 1))
+        log.flush()
+        open(small, 'w').write('video\n')
+        os.mkfifo(os.path.join(e.t, 'video.fifo'))
+        e.ram_guard(1000.0)
+        log.write(b'next line')
+        log.close()
+        check(os.path.getsize(big) == 9 and os.path.getsize(small) == 6 and len(lines) == 1 and 'x.pcm' in lines[0],
+              'ram guard: a file over the cap is emptied, its writer goes on, the others stay' + ': %r' % (lines,))
+        with open(big, 'wb') as f:
+            f.write(b'x' * (CE.GUARD_CAP + 1))
+        e.ram_guard(1001.0)
+        check(os.path.getsize(big) > CE.GUARD_CAP, 'ram guard: looks every 30 s, not at every tick')
+        e.cfg['REPORT'] = 1
+        e.ram_guard(1100.0)
+        check(os.path.getsize(big) > CE.GUARD_CAP, 'ram guard: a report being made may be larger')
+        CE.GUARD_FREE = 1 << 62
+        del lines[:]
+        e.ram_guard(1200.0)
+        e.ram_guard(1300.0)
+        check(len(lines) == 1 and 'free in /tmp' in lines[0], 'ram guard: little space is logged once' + ': %r' % (lines,))
+    finally:
+        P.PROC, CE.GUARD_FREE = saved
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_speedup_pure():
@@ -570,6 +642,7 @@ class Rig(object):
         os.makedirs(self.data)
         for f in ('cp_proto.py', 'cp_engine.py', 'cp_app.py', 'cp_warm.py'):
             shutil.copy(os.path.join(HERE, f), os.path.join(self.app, 'lib', f))
+        shutil.copy(os.path.join(HERE, 'lib', 'cp_clock.py'), os.path.join(self.app, 'lib'))
         shutil.copy(os.path.join(G80_PLATFORM, 'sdk', 'python', 'g80guide', 'x15_common.py'),
                     os.path.join(self.app, 'lib'))
         shutil.copy(os.path.join(HERE, 'cp_root.sh'), os.path.join(self.app, 'bin', 'cp_root.sh'))
@@ -1547,6 +1620,7 @@ def main(argv):
     test_cover_text()
     test_port_pure()
     test_speedup_pure()
+    test_guards()
     test_core()
     if 'proto' not in argv:
         test_engine()

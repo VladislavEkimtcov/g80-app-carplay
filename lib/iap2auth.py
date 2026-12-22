@@ -21,6 +21,7 @@ Every byte in both directions is logged with a timestamp. Nothing is written to 
 The protocol constants here are from memory and public implementations, not from Apple's
 specification; a failure before step 5 says more about this script than about the chip.
 """
+import cp_clock  # noqa: F401  (first: time.time() never jumps)
 import ctypes
 import glob
 import os

@@ -30,6 +30,7 @@ Configuration comes from the environment (the card's AppUpgrade sets it):
   X14_AUDIO_DEV    ALSA device for the player (default plughw:0,1, the router's sink)
   X14_BUTTON_AT    seconds after the first video frame for the Next-track test (0 = off)
 """
+import cp_clock  # noqa: F401  (first: time.time() never jumps)
 import binascii
 import errno
 import math
@@ -477,7 +478,10 @@ class Live(X8.Receiver):
             except socket.timeout:
                 continue
             except Exception:
-                break
+                if self.quit:
+                    break
+                time.sleep(0.1)
+                continue
             parts = d.decode('ascii', 'replace').split()
             if not parts:
                 continue

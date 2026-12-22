@@ -27,6 +27,7 @@ _PLAT = os.environ.get('G80_PLATFORM') or os.path.join(os.path.dirname(HERE), 'g
 for _p in (HERE, os.path.join(HERE, 'lib'), os.path.join(_PLAT, 'sdk', 'python', 'g80guide')):
     if os.path.isdir(_p) and _p not in sys.path:
         sys.path.append(_p)
+import cp_clock  # noqa: E402,F401  (before our other modules: time.time() never jumps)
 import x15_common as common  # noqa: E402
 
 WARM_DIR = os.environ.get('CP_WARM_DIR') or '/tmp/g80carplay_warm'
@@ -51,7 +52,7 @@ def read_warm_status(warm_dir=WARM_DIR):
 
 
 def write_warm_status(warm_dir, state, **extra):
-    fields = {'state': state, 'pid': os.getpid(), 't': int(time.time())}
+    fields = {'state': state, 'pid': os.getpid(), 't': int(cp_clock.wall())}
     for k, v in extra.items():
         if v is not None:
             fields[k] = v
@@ -216,7 +217,7 @@ def run_warm(warm_dir, clip_path, pre_secs=4.0, pre_pics=5):
     rungs = V.decoder_rungs('auto', os.path.exists(V.EMU_MARKER))
     st = {'phase': 'starting', 'quit': False, 'reason': '', 'dec': None, 'fifo_fd': None,
           'pw': None, 'pw_t': 0.0, 'pw_stop': False, 'counter': None, 'pics': 0,
-          'cam_t': 0.0, 'x': None, 'xnames': {}, 'win': None, 'area': None, 'wid': 0,
+          'cam_t': 0.0, 'x': None, 'win': None, 'area': None, 'wid': 0,
           'rung_i': 0}
 
     def cur_rung():
@@ -238,14 +239,7 @@ def run_warm(warm_dir, clip_path, pre_secs=4.0, pre_pics=5):
 
     def camera_shown():
         try:
-            xw = xwin()
-            wins = []
-            for w_ in xw.children():
-                if w_ not in st['xnames']:
-                    st['xnames'][w_] = xw.name(w_) or ''
-                a = xw.attrs(w_) if st['xnames'][w_] == CV.CAMERA_WINDOW else None
-                wins.append((st['xnames'][w_], a.map_state if a is not None else None))
-            return CV.camera_viewable(wins)
+            return CV.camera_viewable(xwin())
         except Exception:
             return None
 

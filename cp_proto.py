@@ -11,7 +11,34 @@ Head unit Python 2.6; also Python 3 for the host tests. Spec: apps/specs/80_carp
   * EngineCore: the phone / session state machine of cp_engine.py, with time and the phone injected
   * StartupTimes: the one timing line per session in carplay.log (docs/38 section 3)
 """
+import errno
+import os
 import re
+
+
+PROC = '/proc'
+
+
+def engine_running(pid):
+    """True while this pid is a CarPlay engine. The pid file outlives a killed engine, and the unit gives its
+    pid to another program later: that one must not be signalled, nor keep CarPlay from starting."""
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError as e:
+        if e.errno != errno.EPERM:            # the service (meego) looks at root's engine
+            return False
+    try:
+        f = open('%s/%d/cmdline' % (PROC, pid), 'rb')
+        try:
+            cmd = f.read()
+        finally:
+            f.close()
+    except (IOError, OSError):
+        return not os.path.isdir(PROC + '/self')      # a host without /proc: alive is all there is to know
+    return b'cp_engine' in cmd or b'g80carplay' in cmd       # cp_root.sh becomes the engine with the same pid
+
 
 # ------------------------------------------------------------------ g80app/1
 KEY_STATUSES = ('press', 'release', 'long', 'cancel')

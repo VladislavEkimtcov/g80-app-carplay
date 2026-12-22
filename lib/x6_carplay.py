@@ -20,6 +20,7 @@ Runs on the head unit (Python 2.6; also valid Python 3 for the self-test on a Ma
      no pairing, no encryption, no video. The phone will give up; that is expected.
 Everything is logged with timestamps; results are lines "RESULT key=value".
 """
+import cp_clock  # noqa: F401  (first: time.time() never jumps)
 import glob
 import os
 import socket
@@ -342,7 +343,8 @@ def iap2_session(tr, chip, cert, seconds, state, on_identified=None):
         name = NAMES.get(msgid, 'unknown')
         A.log('phone message 0x%04x %s, session %d, params %s' % (
             msgid, name, p[7], [(k, len(v)) for k, v in plist]))
-        seen.append('0x%04x' % msgid)
+        if len(seen) < 500:                       # route guidance sends one a second, all drive long
+            seen.append('0x%04x' % msgid)
         replied = False
         if msgid == 0xAA00:
             L.send_msg(0xAA01, A.control_message(0, [(0, cert)])[6:])

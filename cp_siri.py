@@ -17,13 +17,13 @@ import sys
 import threading
 import time
 
-try:
-    import cp_music
-    import cp_tp
-except ImportError:
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import cp_music
-    import cp_tp
+_HERE = os.path.dirname(os.path.abspath(__file__))
+for _p in (os.path.join(_HERE, 'lib'), _HERE):      # lib/ = in the repository; one folder on the car
+    if _p not in sys.path:
+        sys.path.append(_p)
+import cp_clock  # noqa: E402,F401  (before our other modules: time.time() never jumps)
+import cp_music  # noqa: E402
+import cp_tp  # noqa: E402
 
 LineProc = cp_music.LineProc
 PCM_16K_MONO = 0x10                      # the AirPlay audioFormat bit

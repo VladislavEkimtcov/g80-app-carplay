@@ -251,6 +251,7 @@ def test_service():
     os.makedirs(app + '/lib'), os.makedirs(app + '/data/tile')
     for f in ('cp_tile.py', 'cp_app.py', 'cp_proto.py'):
         shutil.copy(os.path.join(HERE, f), app + '/lib')
+    shutil.copy(os.path.join(HERE, 'lib', 'cp_clock.py'), app + '/lib')
     open(app + '/lib/qm_patch.py', 'w').close()
     for i in T.ICONS:
         open(app + '/data/tile/' + i, 'w').close()
@@ -278,7 +279,7 @@ def test_service():
         check('switch off: no helper', sup.proc is None)
         run(sup, 5, lambda: 'got want' in text(), True, False, False)
         check('switch on, no iPhone: the helper runs from RAM and is told so', 'got want 0' in text()
-              and 'cp_app.py cp_proto.py cp_tile.py icon_2dep_juke_audio_f.png' in text(), text())
+              and 'cp_app.py cp_clock.py cp_proto.py cp_tile.py icon_2dep_juke_audio_f.png' in text(), text())
         tapped = run(sup, 5, lambda: T.mounts(), True, True, False)
         tapped = run(sup, 5, lambda: tapped, True, True, False) or tapped
         check('iPhone there: shown, and a tap comes through', T.mounts() == [T.TARGETS[0]] and tapped)

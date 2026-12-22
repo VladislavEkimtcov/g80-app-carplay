@@ -37,8 +37,10 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-if HERE not in sys.path:
-    sys.path.insert(0, HERE)
+for _p in (os.path.join(HERE, 'lib'), HERE):        # lib/ = in the repository; one folder on the car
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+import cp_clock  # noqa: E402,F401  (before our other modules: time.time() never jumps)
 import cp_proto as P  # noqa: E402
 
 QUIT_WAIT_S = 1.5          # the launcher TERMs us 2 s after "quit"
@@ -166,6 +168,9 @@ def take_route(root_sh, wait=10.0):
             time.sleep(0.05)
     _route_fd[0] = fd
     if os.path.lexists(ROUTE) and not route_is_ours():
+        if not settled(ROUTE):
+            release_route(0)
+            return 'a card update is being staged right now'
         if run_short(['sudo', '-n', '/bin/cp', '-p', ROUTE, ROUTE_KEEP]) != 0 or not same_file(ROUTE, ROUTE_KEEP):
             release_route(0)
             return 'a card update is waiting in the route'
@@ -194,6 +199,29 @@ def release_route(wait=5.0):
         fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
+
+
+def settled(path, still=0.5, wait=5.0):
+    """True once the file has not changed in two looks `still` seconds apart, twice in a row: UISM copies a card's update there in pieces,
+    and half of one must not be put aside and brought back as the whole."""
+    def look():
+        try:
+            st = os.stat(path)
+            return st.st_size, st.st_mtime, st.st_ino
+        except OSError:
+            return None
+    end = time.time() + wait
+    last, same = look(), 0
+    while time.time() < end:
+        time.sleep(still)
+        cur = look()
+        if cur is None:
+            return False
+        same = same + 1 if cur == last else 0
+        if same == 2:
+            return True
+        last = cur
+    return False
 
 
 def same_file(a, b):

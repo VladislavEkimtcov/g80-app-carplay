@@ -552,3 +552,32 @@ how the tile looks on the real screen. `Documents/carplay/service.log` has a `ti
 Tests: `test_cp_tile.py` (decisions, the list from the log, the supervisor with stand-ins, each kind of death);
 `tile_emulator_e2e.sh` (23 checks: shown, tapped, the car's list again, language change, update, music on the Jukebox,
 helper killed, service killed, switched off, and the car's seven files unchanged).
+
+## 14. A whole drive in one session (1.6.1, 2026-12-22; host-tested, not yet on the car)
+
+Since the bad cable guard (1.3.0) one engine, one viewer and often one receiver live as long as the drive, on a unit
+whose `/tmp` is a 20 MB RAM disk everybody shares. Rules, each from a fault found in this code:
+
+* **Time is never the wall clock.** The unit sets its clock from MICOM while we run: on 2026-12-09 by 16 years in one
+  step, 64 s after the boot. Every program imports `lib/cp_clock.py` before any other module of ours: `time.time()`
+  is then the kernel's monotonic clock from a fixed base, the same in every process and in `cpstream.c`; Python 2.6's
+  `threading` and `Queue` timeouts follow. Dates: `time.strftime()` without a time, `cp_clock.wall()`, `to_wall(t)`.
+  `test_cp_clock.py` checks the import in every module that ships.
+* **What the phone closes ends here.** Every spoken direction is a stream of its own (type 101, one SETUP and TEARDOWN
+  each). `Receiver.open_stream` / `end_streams`: its reader ends and its socket closes with the TEARDOWN. Before, each
+  one left a thread and a socket.
+* **No sound in the RAM report.** With `NATIVE_SAVE_KB=0` (normal use) sound that nobody plays is not decrypted and
+  not stored. Before, with the audio relay off, every spoken direction stayed in `/tmp` (up to 8 MB each).
+* **The RAM guard** (`Engine.ram_guard`, every 30 s): a file of the session over 256 KB (4 MB with `REPORT=1`) is
+  emptied; under 3 MB free in `/tmp`, `carplay.log` gets one line with the five biggest files, whoever owns them.
+* **A child gets only its own descriptors.** `cpstream` was started with all of the receiver's sockets and outlived a
+  killed receiver, so the next ones could not bind the touch, key and RTSP ports. Now `keep_only`, and `cpstream` ends
+  when its parent is gone. The role switch's watchdog also ends with a killed role switch.
+* **A pid file is a hint.** `cp_proto.engine_running` also looks at the command line before anything is signalled or
+  CarPlay is taken for running.
+* **The reverse camera is looked for by asking X each time** (`cp_view.camera_viewable`): names kept per window id
+  could miss a camera window that was named after it appeared.
+* **UISM's staged update is taken whole**: `cp_app.take_route` waits until the file has been still for 1 s.
+* The viewer may be restarted three times in a row, not three times in a drive (counted afresh after 60 s).
+
+Tests: `lib/test_leaks.py`, `test_cp_clock.py`, `test_carplay.py` (`test_guards`), `test_cp_service.py` (`test_route`).

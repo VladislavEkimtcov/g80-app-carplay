@@ -32,6 +32,11 @@ import sys
 import threading
 import time
 
+_HERE = os.path.dirname(os.path.abspath(__file__))
+for _p in (os.path.join(_HERE, 'lib'), _HERE):      # lib/ = in the repository; one folder on the car
+    if _p not in sys.path:
+        sys.path.append(_p)
+import cp_clock  # noqa: E402,F401  (before our other modules: time.time() never jumps)
 try:
     import cp_tp
 except ImportError:              # the relay works without the street text
@@ -1444,7 +1449,7 @@ class Relay(object):
         for title, ring in (('phone messages', self.phone), ('relay events', self.events)):
             out.append('--- %s, oldest first (%d)' % (title, len(ring)))
             for t, line in list(ring):
-                out.append('%9.1f %s %s' % (t - now, time.strftime('%H:%M:%S', time.localtime(t)), line))
+                out.append('%9.1f %s %s' % (t - now, time.strftime('%H:%M:%S', time.localtime(cp_clock.to_wall(t))), line))
         if str is bytes:                     # Python 2: unicode lines (road names) as UTF-8 bytes
             out = [x.encode('utf-8') if not isinstance(x, str) else x for x in out]
         return '\n'.join(out) + '\n'

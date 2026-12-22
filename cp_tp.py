@@ -21,6 +21,12 @@ import os
 import sys
 import time
 
+_HERE = os.path.dirname(os.path.abspath(__file__))
+for _p in (os.path.join(_HERE, 'lib'), _HERE):      # lib/ = in the repository; one folder on the car
+    if _p not in sys.path:
+        sys.path.append(_p)
+import cp_clock  # noqa: E402,F401  (before our other modules: time.time() never jumps)
+
 TP_NAVI = 0x49B
 TP_STREET = 0xF0
 TEXT_MAX = 32                 # UTF-16 code units (the media apps cap their texts at 0x40 bytes)

@@ -50,7 +50,7 @@ cp "$LIB/x15_live.py" "$LIB/x15_view.py" "$LIB/x14_live.py" \
    "$LIB/x8_offline.py" "$LIB/x6_carplay.py" \
    "$LIB/osd.py" "$LIB/iap2auth.py" \
    "$LIB/g80usb.py" "$LIB/mdns.py" "$LIB/roleswitch.py" "$LIB/ucs.py" \
-   "$LIB/dcard.py" "$LIB/xraise.py" "$OUT/lib/"
+   "$LIB/dcard.py" "$LIB/xraise.py" "$LIB/cp_clock.py" "$OUT/lib/"
 python3 "$GUIDE/py26_lint.py" "$D"/cp_proto.py "$D"/cp_app.py "$D"/cp_engine.py "$D"/cp_view.py "$D"/cp_hud.py "$D"/cp_tp.py "$D"/cp_snd.py "$D"/cp_music.py "$D"/cp_siri.py "$D"/cp_tile.py "$D"/cp_service.py "$D"/cp_warm.py "$D"/cp_prime.py | tail -1 \
     | grep -q 'py26_lint PASS' || { echo "py26_lint failed on carplay" >&2; exit 1; }
 (cd "$OUT/lib" && python3 x8_receiver.py selftest) | tail -1 | grep -q 'x8_receiver SELFTEST PASS' \

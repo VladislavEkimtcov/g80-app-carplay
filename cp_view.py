@@ -54,6 +54,7 @@ _PLAT = os.environ.get('G80_PLATFORM') or os.path.join(os.path.dirname(HERE), 'g
 for _p in (HERE, os.path.join(HERE, 'lib'), os.path.join(_PLAT, 'sdk', 'python', 'g80guide')):
     if os.path.isdir(_p) and _p not in sys.path:
         sys.path.append(_p)
+import cp_clock  # noqa: E402,F401  (before our other modules: time.time() never jumps)
 import x15_common as common  # noqa: E402
 import x15_view as V  # noqa: E402
 
@@ -166,10 +167,13 @@ def cover_text(status, warming, video_since, now, grace=PIC_GRACE):
     return stage_text(status)
 
 
-def camera_viewable(windows, viewable=2):
-    """windows: [(name, map_state or None)] of the root's children. True: the reverse camera shows."""
-    for name, state in windows:
-        if name == CAMERA_WINDOW and state == viewable:
+def camera_viewable(xw, viewable=2):
+    """xw: xraise.X. True: the reverse camera shows (a viewable top-level window of its name). Every look
+    asks X again: a window has no name yet in its first moments and its id comes back for another one, so
+    names once kept per id could hide the camera for the rest of the drive."""
+    for w in xw.children():
+        a = xw.attrs(w)
+        if a is not None and a.map_state == viewable and xw.name(w) == CAMERA_WINDOW:
             return True
     return False
 
@@ -233,7 +237,7 @@ def run_view(outdir):
           'resumed': False, 'built_t': 0.0, 'sinks': {}, 'ticks': 0, 'pw_restarted': False,
           'pw_count': False, 'pw_counter': None, 'pw_stop': False, 'pw_t': None,
           'cover': ('warn', 'starting'), 'cover_t': 0.0,
-          'parked_t': None, 'park_from': (0, 0), 'cam_t': 0.0, 'parks': 0, 'xnames': {},
+          'parked_t': None, 'park_from': (0, 0), 'cam_t': 0.0, 'parks': 0,
           'cam_pending': False, 'refresh_t': None, 'refreshes': 0, 'cam_front': False,
           'rs_count': False, 'rs_counter': None, 'rs_t': None, 'rs_touch': 0, 'rs_warned': False}
     ui = {'win': None, 'area': None}
@@ -473,14 +477,7 @@ def run_view(outdir):
     def camera_shown():
         """True / False: is AppCamera's window viewable (R engaged); None when X cannot say."""
         try:
-            xw = xwin()
-            wins = []
-            for w_ in xw.children():
-                if w_ not in st['xnames']:
-                    st['xnames'][w_] = xw.name(w_) or ''
-                a = xw.attrs(w_) if st['xnames'][w_] == CAMERA_WINDOW else None
-                wins.append((st['xnames'][w_], a.map_state if a is not None else None))
-            return camera_viewable(wins)
+            return camera_viewable(xwin())
         except Exception as e:
             log('camera check: %r' % (e,))
             return None

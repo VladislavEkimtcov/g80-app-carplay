@@ -21,6 +21,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -200,6 +201,7 @@ class Launcher(object):
         shutil.copy(os.path.join(HERE, 'carplay_service.sh'), os.path.join(self.app, 'bin', 'carplay-service'))
         for f in ('cp_service.py', 'cp_proto.py'):
             shutil.copy(os.path.join(HERE, f), os.path.join(self.app, 'lib', f))
+        shutil.copy(os.path.join(HERE, 'lib', 'cp_clock.py'), os.path.join(self.app, 'lib'))
         write(os.path.join(self.app, 'data', 'config.txt'), cfg_text)
         if docs_cfg is not None:
             write(os.path.join(self.data, 'config.txt'), docs_cfg)
@@ -430,12 +432,15 @@ def test_live(base):
     check('plug: still one open while it stays plugged in', L.got.count('open') == 1, repr(L.got))
     check('plug: logged', 'iPhone plugged in: asked to open CarPlay: ok opened' in L.log(), L.log())
     # the engine takes the port (role switch), then it ends and the phone is back: not a plug-in
-    write(os.path.join(t, 'engine.pid'), '%d\n' % os.getpid())
+    eng = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', 'cp_engine.py'])
+    write(os.path.join(t, 'engine.pid'), '%d\n' % eng.pid)
     unplug(L.usb, '1-1')
     L.serve({'open': 'ok opened'}, 0.5)
     plug(L.usb, '1-1')
     L.serve({'open': 'ok opened'}, 0.5)
     os.remove(os.path.join(t, 'engine.pid'))
+    eng.kill()
+    eng.wait()
     unplug(L.usb, '1-1')
     L.serve({'open': 'ok opened'}, 0.3)
     plug(L.usb, '1-1')
@@ -589,6 +594,26 @@ def test_route(base):
         check('route: the helper put the staged update back', rc == 2 and open(route, 'rb').read() == staged
               and not os.path.exists(keep), 'rc=%r' % rc)
         check('route: lock released', A._route_fd[0] is None)
+
+        # UISM is still copying the card's update there: wait for the whole of it
+        f = open(route, 'wb')
+        f.write(staged[:20])
+        f.flush()
+
+        def rest():
+            time.sleep(0.7)
+            f.write(staged[20:])
+            f.close()
+        th = threading.Thread(target=rest)
+        th.start()
+        why = A.take_route(root_sh)
+        kept = open(keep, 'rb').read() if os.path.exists(keep) else b''
+        th.join()
+        run_helper()
+        A.release_route(2)
+        check('route: an update still being copied is taken whole', why is None and kept == staged
+              and open(route, 'rb').read() == staged, repr((why, kept)))
+        check('route: a file that never settles is left alone', A.settled(os.path.join(d, 'none'), 0.05, 0.2) is False)
 
         os.unlink(route)
         why = A.take_route(root_sh)

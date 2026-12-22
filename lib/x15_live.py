@@ -20,6 +20,8 @@ Live15 is excursion 14's Live (native decrypt, VideoOut FIFO, touch over UDP 470
            $X15_KEYS_PORT: media buttons (HID uuid 2) and, with X15_JOG=swipe, a synthetic swipe
 No live audio (audio packets are still saved), no media-button test.
 """
+import cp_clock  # noqa: F401  (first: time.time() never jumps)
+import fcntl
 import os
 import socket
 import subprocess
@@ -267,7 +269,7 @@ class Health(object):
             rx.phone = 'ok'
 
     def forensics(self, why):
-        if self.n_forensics >= 3:
+        if self.n_forensics >= 3 or common.env_int('FORENSICS', 1, 0, 1) == 0:
             return
         self.n_forensics += 1
         n = self.n_forensics
@@ -296,6 +298,18 @@ class Health(object):
         except Exception as e:
             A.log('forensics %s: %r' % (path, e))
         A.log('forensics written: %s' % os.path.basename(path))
+
+
+def keep_only(fd, top=1024):
+    """In the child, before its program starts (Python 2.6 has no pass_fds): of our open files it gets only
+    `fd` and 0-2. cpstream once kept the receiver's ports: after a receiver was killed on a dead link the
+    next ones could not bind them."""
+    for n in range(3, top):
+        if n != fd:
+            try:
+                fcntl.fcntl(n, fcntl.F_SETFD, fcntl.FD_CLOEXEC)
+            except (IOError, OSError):
+                pass
 
 
 # ------------------------------------------------------------------ the receiver
@@ -383,6 +397,10 @@ class Live15(L14.Live):
             # after 3 streams, and then every state file write failed (e2e E10, 2026-11-29)
             X8.SCREEN_CAPTURE_MAX = 0
             self.audio_save_packets = 0
+            if not self.audio_cmd:
+                # and no decrypted sound: with the audio relay off every spoken direction was kept in
+                # the RAM report (up to 8 MB each), so a dozen of them filled /tmp
+                self.audio_hook = None
         self.fifo_path = fifo
         if self.native_exe != '-' and os.path.exists(self.native_exe):
             self.stream_takeover = self.native_takeover
@@ -416,6 +434,9 @@ class Live15(L14.Live):
 
     # -- native data plane
     def native_takeover(self, conn, scid, label):
+        end = time.time() + 1.5                   # a new stream right after the old one: let that one end
+        while self.native is not None and self.native.poll() is None and time.time() < end and not self.quit:
+            time.sleep(0.05)
         if self.native is not None and self.native.poll() is None:
             A.log('%s: cpstream already runs for another stream; this one is read in Python' % label)
             return False
@@ -430,9 +451,9 @@ class Live15(L14.Live):
                     '--save-max', str(self.native_save)]
         kw = {'stdout': subprocess.PIPE}
         if sys.version_info[0] >= 3:
-            kw['pass_fds'] = (conn.fileno(),)     # Python 2.6 children inherit every fd anyway
+            kw['pass_fds'] = (conn.fileno(),)
         else:
-            kw['close_fds'] = False
+            kw['preexec_fn'] = lambda: keep_only(conn.fileno())
         self.native = subprocess.Popen(cmd, **kw)
         self.native_stats_path = stats
         # the viewer signals cpstream (SIGUSR1) before it starts a new decoder on the FIFO (docs/47 s8)
@@ -441,11 +462,11 @@ class Live15(L14.Live):
             self.set_status('session')
         A.log('%s: cpstream pid %d owns the stream (queue cap %d, max %d frames/s)' % (
             label, self.native.pid, self.native_queue, X8.MAX_FPS))
-        self.spawn(self.native_reader, self.native, label)
+        self.spawn(self.native_reader, self.native, label, conn)
         self.spawn(self.native_poll, self.native)
         return True
 
-    def native_reader(self, proc, label):
+    def native_reader(self, proc, label, conn):
         for line in iter(proc.stdout.readline, b''):
             line = line.decode('ascii', 'replace').strip()
             if line == 'VIDEO':
@@ -465,6 +486,8 @@ class Live15(L14.Live):
         except OSError:
             pass
         self.native_read_stats()
+        X8.close_rst(conn)                        # our copy of the phone's connection
+        self.forget(conn)
         A.log('%s: cpstream ended rc %s' % (label, proc.returncode))
 
     def native_read_stats(self):
@@ -740,7 +763,10 @@ class Live15(L14.Live):
             except socket.timeout:
                 continue
             except Exception:
-                break
+                if self.quit:
+                    break
+                time.sleep(0.1)               # one bad moment must not cost the keys for the whole drive
+                continue
             parts = d.decode('ascii', 'replace').split()
             res = 'ignored'
             if len(parts) == 3 and parts[0] == 'K' and parts[1] in common.MEDIA_INDEX and parts[2] in ('0', '1'):

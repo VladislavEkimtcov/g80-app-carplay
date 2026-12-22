@@ -26,6 +26,7 @@ X15_SHOT_EVERY (s), X15_SHOT_MAX (per step).
           a brand-new window whose map starts the decoder. A decoder that stops reading the FIFO
           (status write_busy >= 4 s) is restarted (DecoderStall)
 """
+import cp_clock  # noqa: F401  (first: time.time() never jumps)
 import errno
 import fcntl
 import os

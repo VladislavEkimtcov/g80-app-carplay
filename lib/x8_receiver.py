@@ -27,6 +27,7 @@ car. tools/excursion8/x8_offline.py turns the screen capture into an H.264 file 
 Protocol sources: AirPlay 2 / HomeKit pairing as public (openairplay notes, HAP spec), and the
 receiver in lvalen91/carplayd (Unlicense) for CarPlay-specific values. See docs/13 section 17.
 """
+import cp_clock  # noqa: F401  (first: time.time() never jumps)
 import binascii
 import glob
 import os
@@ -420,6 +421,7 @@ class Receiver(object):
         self.quit = False
         self.count = 0
         self.socks = []
+        self.open_streams = []                  # [type, scid, still wanted] per socket reader (end_streams)
         self.shared = None
         self.event_listener = None
         self.event = None
@@ -493,6 +495,8 @@ class Receiver(object):
             A.log('save %s/%s: %r' % (sub, name, e))
 
     def keylog(self, line):
+        if not A.logging_open():
+            return
         f = open(os.path.join(self.outdir, 'keys.txt'), 'a')
         f.write(line + '\n')
         f.close()
@@ -575,6 +579,34 @@ class Receiver(object):
         self.socks.append(s)
         return s
 
+    def forget(self, s):
+        """A socket whose reader is done: closed here and no longer kept for stop()."""
+        try:
+            self.socks.remove(s)
+        except ValueError:
+            pass
+        try:
+            s.close()
+        except Exception:
+            pass
+
+    def open_stream(self, ty, scid=None):
+        """The mark a socket reader watches: it ends when the phone closes that stream (end_streams)."""
+        mark = [ty, scid, True]
+        self.open_streams.append(mark)
+        return mark
+
+    def end_streams(self, streams):
+        """The phone closed these streams (TEARDOWN's list; a stream without an id = all of its type): their
+        readers end and close their sockets. Without this every spoken direction left a thread and an open
+        socket behind until the cable was pulled (a stream of type 101 per direction)."""
+        for s in streams:
+            ty, scid = s.get('type'), s.get('streamConnectionID')
+            for m in list(self.open_streams):
+                if m[0] == ty and (not scid or m[1] == scid):
+                    m[2] = False
+                    self.open_streams.remove(m)
+
     def spawn(self, fn, *args):
         t = threading.Thread(target=fn, args=args)
         t.daemon = True
@@ -591,9 +623,9 @@ class Receiver(object):
             self.chip_lock.release()
 
     # -- stream workers
-    def timing_loop(self, s):
+    def timing_loop(self, s, mark):
         n = 0
-        while not self.quit:
+        while not self.quit and mark[2]:
             try:
                 data, peer = s.recvfrom(256)
             except socket.timeout:
@@ -613,6 +645,7 @@ class Receiver(object):
                     s.sendto(C.B(r), peer)
                 except Exception as e:
                     A.log('timing reply: %r' % (e,))
+        self.forget(s)
 
     def audio_port(self, meta, key):
         """audio_open hook (cp_music.Relay, cp_siri.Siri: open_stream): the UDP port of whoever plays this stream, or None."""
@@ -624,10 +657,10 @@ class Receiver(object):
             A.log('audio_open: %r' % (e,))
             return None
 
-    def udp_drain(self, s, label, meta=None):
+    def udp_drain(self, s, label, meta, mark):
         n = nbytes = 0
         f = None
-        while not self.quit:
+        while not self.quit and mark[2]:
             try:
                 data, peer = s.recvfrom(65536)
             except socket.timeout:
@@ -652,20 +685,23 @@ class Receiver(object):
                 except Exception as e:
                     if n < 5:
                         A.log('%s: audio hook: %r' % (label, e))
-            self.note('%s_packets' % label, n)
-            self.note('%s_bytes' % label, nbytes)
+            if n == 1 or A.logging_open():        # a drive has hundreds of streams: no notes for each
+                self.note('%s_packets' % label, n)
+                self.note('%s_bytes' % label, nbytes)
         if f is not None:
             f.close()
+        self.forget(s)
 
-    def screen_loop(self, lst, scid, label):
+    def screen_loop(self, lst, scid, label, mark):
         conn = None
-        while not self.quit and conn is None:
+        while not self.quit and mark[2] and conn is None:
             try:
                 conn, peer = lst.accept()
             except socket.timeout:
                 continue
             except Exception:
-                return
+                break
+        self.forget(lst)                          # one connection per stream
         if conn is None:
             return
         self.socks.append(conn)
@@ -712,6 +748,7 @@ class Receiver(object):
             self.note('%s_bytes' % label, total)
             self.note('%s_frames' % label, ' '.join(['op%d=%d' % kv for kv in sorted(frames.items())]))
         f.close()
+        self.forget(conn)
         A.log('%s: closed after %d bytes, frames %r' % (label, total, frames))
 
     def event_reader(self, s, ch):
@@ -825,6 +862,7 @@ class Conn(object):
             rx.note('handler_error', 'C%d' % self.n)
         rx.open_conns -= 1
         close_rst(self.sock)
+        rx.forget(self.sock)
 
     def send(self, data, encrypted_before=None):
         enc = self.ch if encrypted_before is None else encrypted_before
@@ -877,6 +915,8 @@ class Conn(object):
             ctype, out = 'text/parameters', b'volume: 0.000000\r\n'
         elif m == 'TEARDOWN':
             rx.add_list('teardowns', 'streams' if plist and 'streams' in plist else 'session')
+            if plist and plist.get('streams'):
+                rx.end_streams(plist['streams'])
         elif m == 'POST' and p.endswith('/command'):
             ctype = 'application/x-apple-binary-plist'
             rx.add_list('phone_commands', '%s' % ((plist or {}).get('type'),))
@@ -1057,7 +1097,7 @@ class Conn(object):
                           % (label, ty, scid, scid & 0xFFFFFFFFFFFFFFFF, hx(out_key), hx(in_key)))
                 if ty == 110:
                     lst = rx.tcp_listener()
-                    rx.spawn(rx.screen_loop, lst, scid, 'screen_' + label)
+                    rx.spawn(rx.screen_loop, lst, scid, 'screen_' + label, rx.open_stream(ty, scid))
                     resp.append({'type': 110, 'dataPort': lst.getsockname()[1]})
                 elif ty in (100, 101, 102):
                     meta = {'type': ty, 'scid': scid, 'audioFormat': s.get('audioFormat'),
@@ -1071,24 +1111,27 @@ class Conn(object):
                         rx.add_list('streams_setup', '%s' % (ty,))
                         continue
                     d = rx.udp_socket()
-                    rx.spawn(rx.udp_drain, d, 'audio_' + label, meta)
+                    rx.spawn(rx.udp_drain, d, 'audio_' + label, meta, rx.open_stream(ty, scid))
                     r = {'type': ty, 'streamConnectionID': scid, 'dataPort': d.getsockname()[1]}
                     if ty == 102:
                         c = rx.udp_socket()
-                        rx.spawn(rx.udp_drain, c, 'audioctl_' + label)
+                        rx.spawn(rx.udp_drain, c, 'audioctl_' + label, None, rx.open_stream(ty, scid))
                         r['controlPort'] = c.getsockname()[1]
                     resp.append(r)
                 else:
                     self.log('  stream type %r not answered' % (ty,))
                 rx.add_list('streams_setup', '%s' % (ty,))
             return BP.dumps({'streams': resp})
+        rx.end_streams([{'type': 'session'}])     # a second session on this receiver replaces the first
         timing = rx.udp_socket()
-        rx.spawn(rx.timing_loop, timing)
+        rx.spawn(rx.timing_loop, timing, rx.open_stream('session'))
+        if rx.event_listener is not None:
+            rx.forget(rx.event_listener)
         rx.event_listener = rx.tcp_listener()
         d = {'timingPort': timing.getsockname()[1], 'eventPort': rx.event_listener.getsockname()[1]}
         if plist.get('keepAliveLowPower'):
             ka = rx.udp_socket()
-            rx.spawn(rx.udp_drain, ka, 'keepalive')
+            rx.spawn(rx.udp_drain, ka, 'keepalive', None, rx.open_stream('session'))
             d['keepAlivePort'] = ka.getsockname()[1]
         feats = [f for f in (plist.get('features') or []) if f in ('mainBuffered', 'videoPlayback')]
         if feats:

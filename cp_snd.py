@@ -28,11 +28,12 @@ import signal
 import sys
 import time
 
-try:
-    import cp_tp
-except ImportError:                      # the tests put the folder on sys.path
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import cp_tp
+_HERE = os.path.dirname(os.path.abspath(__file__))
+for _p in (os.path.join(_HERE, 'lib'), _HERE):      # lib/ = in the repository; one folder on the car
+    if _p not in sys.path:
+        sys.path.append(_p)
+import cp_clock  # noqa: E402,F401  (before our other modules: time.time() never jumps)
+import cp_tp  # noqa: E402
 
 OURS = 0x61                              # eJukeBoxAudioSPDIF
 DISC = (0x20, 0x21, 0x22, 0x23)          # eDeck*: S/PDIF loop-through

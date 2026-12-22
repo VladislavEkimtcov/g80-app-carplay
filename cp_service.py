@@ -58,8 +58,10 @@ import time
 
 sys.dont_write_bytecode = True        # never a .pyc on the card (it may be rw for an app right now)
 HERE = os.path.dirname(os.path.abspath(__file__))
-if HERE not in sys.path:
-    sys.path.insert(0, HERE)
+for _p in (os.path.join(HERE, 'lib'), HERE):        # lib/ = in the repository; one folder on the car
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+import cp_clock  # noqa: E402,F401  (before our other modules: time.time() never jumps)
 import cp_proto as P  # noqa: E402
 
 
@@ -123,22 +125,12 @@ def phone_on_port(usb_root, port=CONSOLE_PORT):
     return False
 
 
-def pid_alive(pid):
-    if pid <= 1:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError as e:
-        return e.errno == errno.EPERM      # the engine runs as root
-
-
 def engine_alive(path):
     try:
         v = open(path).read().strip()
     except (IOError, OSError):
         return False
-    return v.isdigit() and pid_alive(int(v))
+    return v.isdigit() and P.engine_running(int(v))
 
 
 class PlugWatch(object):
@@ -470,7 +462,7 @@ class WarmSupervisor(object):
 
 # ------------------------------------------------------------------ the CarPlay tile in Home > Media
 TILE_DIR = '/tmp/g80carplay_tile'
-TILE_FILES = ('cp_tile.py', 'qm_patch.py', 'cp_app.py', 'cp_proto.py')
+TILE_FILES = ('cp_clock.py', 'cp_tile.py', 'qm_patch.py', 'cp_app.py', 'cp_proto.py')
 TILE_HIDE_S = 15.0        # the iPhone gone this long before the tile goes (it leaves and returns around a session)
 TILE_STOP_S = 4.0         # cp_tile.py puts everything back in well under this
 TILE_MAX_FAILS = 3

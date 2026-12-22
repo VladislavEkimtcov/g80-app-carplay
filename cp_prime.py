@@ -30,8 +30,10 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-if HERE not in sys.path:
-    sys.path.insert(0, HERE)
+for _p in (os.path.join(HERE, 'lib'), HERE):        # lib/ = in the repository; one folder on the car
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+import cp_clock  # noqa: E402,F401  (before our other modules: time.time() never jumps)
 
 PHONE_VENDOR = '05ac'
 MAX_S = 20
@@ -234,7 +236,7 @@ def main(argv):
     stage = argv[1]
     no_port = '--no-port' in argv[2:]
     t0 = time.time()
-    res = {'state': 'running', 't': int(t0)}
+    res = {'state': 'running', 't': int(cp_clock.wall())}
 
     def on_alarm(signum, frame):
         res['state'] = 'timeout'

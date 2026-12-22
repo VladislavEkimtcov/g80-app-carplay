@@ -19,7 +19,7 @@ suite() {
 for m in cp_crypto.py bplist.py iap2auth.py mdns.py x6_carplay.py x8_receiver.py; do
     suite "lib/$m" selftest
 done
-for t in lib/test_cpstream.py lib/test_x15.py test_cp_music.py test_cp_siri.py test_cp_tile.py test_cp_hud.py \
+for t in test_cp_clock.py lib/test_leaks.py lib/test_cpstream.py lib/test_x15.py test_cp_music.py test_cp_siri.py test_cp_tile.py test_cp_hud.py \
          test_cp_service.py test_carplay.py; do
     suite "$t"
 done

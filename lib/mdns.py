@@ -14,6 +14,7 @@ what the CarPlay NCM link uses.
 
 Library use: MDNS(iface).browse(service) and .register(...) + .serve(seconds).
 """
+import cp_clock  # noqa: F401  (first: time.time() never jumps)
 import os
 import select
 import socket
