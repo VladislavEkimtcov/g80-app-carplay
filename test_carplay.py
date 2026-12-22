@@ -323,13 +323,16 @@ def test_port_pure():
           'update_config_text keeps comments and appends missing keys: %r' % (upd,))
     check(aj.get('menu_item') == {'id': 'hud-clear', 'label': 'Clear navi arrow'},
           'app.json: MENU item Clear navi arrow (launcher 1.5.0)')
-    check([it['id'] for it in aj.get('menu_items', [])] == ['hud-clear', 'ride-out', 'on-plug', 'warm-boot', 'music',
-                                                              'music-title'],
-          'app.json: menu_items lists hud-clear and the 5 toggles (6 = the launcher\'s most)')
+    check([it['id'] for it in aj.get('menu_items', [])] == ['hud-clear', 'ride-out', 'on-plug', 'warm-boot', 'music'],
+          'app.json: menu_items lists hud-clear and the 4 toggles')
     check([it['label'] for it in aj['menu_items'][1:]] == [P.menu_toggle_label(m, P.CONFIG[k][0] == 1)
                                                            for m, k, _ in P.MENU_TOGGLES],
           'app.json: the labels say the defaults')
     check(P.CONFIG['MUSIC'][0] == 0, 'music through the car stays off until the car has proven it')
+    check(P.menu_toggle_label('music', True) == 'Enable audio relay: On' and 'MUSIC_TITLE' not in P.CONFIG
+          and P.parse_app_line('set MUSIC 1') == ('set', 'MUSIC', 1), 'one switch for the sound and the song')
+    check("self.udp_key('M %d' % val)" in src_e and "len(parts) == 2 and parts[0] == 'M'"
+          in open(os.path.join(HERE, 'lib', 'x15_live.py')).read(), 'the switch: the engine and the receiver agree')
     check(all([len(P.menu_toggle_label(mid, v)) <= 30 for mid, _, _ in P.MENU_TOGGLES for v in (True, False)]),
           'app.json: all toggle menu labels fit within 30 chars')
     check("'HUD_DUMP': self.data_dir or ''" in src_e, 'engine: the relay dumps into Documents/carplay')

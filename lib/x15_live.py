@@ -39,7 +39,7 @@ import x15_guide as G  # noqa: E402
 
 X8 = L14.X8
 A = X8.A
-MUSIC = None                 # the music relay (music_relay()), for the SETUP hook and key lines "M sound|title 0|1"
+MUSIC = None                 # the music relay (music_relay()), for the SETUP hook and key lines "M 0|1"
 HUD_RELAY = None             # the CarPlay -> HUD relay of this receiver (hud_relay()), for key line "H clear"
 C = L14.C
 BP = L14.BP
@@ -776,8 +776,8 @@ class Live15(L14.Live):
                 res = 'guide'
             elif len(parts) == 2 and parts[0] == 'H' and parts[1] == 'clear':
                 res = hud_clear()
-            elif len(parts) == 3 and parts[0] == 'M' and parts[1] in ('sound', 'title') and parts[2] in ('0', '1'):
-                res = music_set(parts[1], parts[2] == '1')
+            elif len(parts) == 2 and parts[0] == 'M' and parts[1] in ('0', '1'):
+                res = music_set(parts[1] == '1')
             common.append_log(self.input_path, '%.3f %s -> %s\n' % (time.time() - self.t0, ' '.join(parts), res))
 
     def _send_knob_locked(self, wheel=0):
@@ -1178,7 +1178,6 @@ def music_relay(rx=None):
         MUSIC = cp_music.make(common.env_str('CPAUDIO', '-'), common.env_str('MUSIC_DEV', 'hw:0,1'),
                               pause=lambda: rx and rx.music_pause(), can=can, log=A.log,
                               hold_s=common.env_float('MUSIC_HOLD', 15.0, 2, 600),
-                              title=common.env_str('MUSIC_TITLE', '1') == '1',
                               outdir=common.env_str('TMP', '/tmp/g80x15'))
         if MUSIC is not None:
             A.log('music: relay on')
@@ -1190,12 +1189,12 @@ def music_relay(rx=None):
     return MUSIC
 
 
-def music_set(what, on):
-    """The MENU switches, live. Music switched on is used from the phone's next stream (pause and play)."""
-    os.environ['X15_MUSIC' if what == 'sound' else 'X15_MUSIC_TITLE'] = '1' if on else '0'
+def music_set(on):
+    """The MENU switch, live. Switched on it is used from the phone's next stream (pause and play)."""
+    os.environ['X15_MUSIC'] = '1' if on else '0'
     if MUSIC is not None:
-        MUSIC.set(what, on)
-    return 'music %s %s' % (what, 'on' if on else 'off')
+        MUSIC.set(on)
+    return 'music %s' % ('on' if on else 'off')
 
 
 def music_stop():

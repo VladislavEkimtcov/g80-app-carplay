@@ -367,7 +367,7 @@ def t_relay_off():
     g = Rig()
     g.play()
     g.snd.take()
-    g.r.set('sound', False)
+    g.r.set(False)
     g.run(0.3)
     check(g.snd.take() == ['main 0'] and g.r.state == 'idle', 'the menu switch gives the source back')
     check(g.r.open_stream(MEDIA, b'\x01' * 32) is None, 'and later streams are not ours')
@@ -406,7 +406,7 @@ def t_relay_text():
     can.inbox = [(0x114, FM114)]
     g.run(2, heard=0)
     check(can.sent[1:] == [(0x114, M.state_frame())], 'the radio wrote its state: ours again')
-    g.r.set('sound', False)
+    g.r.set(False)
     g.run(1)
     o = g.snd.take()
     check(o == ['text ' + cp_tp.hexs(S.TP_CLEAR), 'main 0'] and can.sent[-1] == (0x114, FM114),
@@ -415,10 +415,6 @@ def t_relay_text():
     g.r.on_iap2(0x5001, update(u'Song', u'Band', 1))
     g.play()
     check(g.r.can.sent == [], 'no state frame when there is none to go back to')
-    g = Rig(title=False)
-    g.r.on_iap2(0x5001, update(u'Song', u'Band', 1))
-    g.play(); g.run(2, heard=0)
-    check(not [x for x in g.snd.take() if x.startswith('text')], 'title off: no text')
     check(M.state_frame() == b'\x07\xff\xff\xff\xff\xff\xe0\x0f', 'the state-only frame')
 
 

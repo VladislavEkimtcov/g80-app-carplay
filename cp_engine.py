@@ -1291,8 +1291,7 @@ class Engine(object):
                'PREWARM_SECS': self.cfg['PREWARM_SECS'], 'PREWARM_PICS': self.cfg['PREWARM_PICS'],
                'PARK': self.cfg['PARK'], 'PARK_MAX': self.cfg['PARK_MAX'], 'PIC_COUNT': self.cfg['PIC_COUNT'],
                'LIB': '-', 'CPSTREAM': '-', 'CPAUDIO': '-',
-               'MUSIC': self.cfg['MUSIC'], 'MUSIC_TITLE': self.cfg['MUSIC_TITLE'],
-               'MUSIC_DEV': self.cfg['MUSIC_DEV'], 'MUSIC_HOLD': self.cfg['MUSIC_HOLD'],
+               'MUSIC': self.cfg['MUSIC'], 'MUSIC_DEV': self.cfg['MUSIC_DEV'], 'MUSIC_HOLD': self.cfg['MUSIC_HOLD'],
                'HUD': self.cfg['HUD'], 'HUD_METRIC': self.cfg['HUD_METRIC'], 'HUD_DUMP': self.data_dir or '',
                'HUD_PROFILE': os.pathsep.join([os.path.join(self.ship, 'hud_profile.txt'),
                                                os.path.join(self.data_dir or self.ship, 'hud_profile.txt')])}
@@ -1590,9 +1589,9 @@ class Engine(object):
             self.cfg[key] = val
             if key == 'RIDE_OUT':
                 self.env['X15_RIDE_OUT'] = str(val)
-            elif key in ('MUSIC', 'MUSIC_TITLE'):    # live, and for the next receiver
-                self.env['X15_' + key] = str(val)
-                self.udp_key('M %s %d' % ('sound' if key == 'MUSIC' else 'title', val))
+            elif key == 'MUSIC':             # live, and for the next receiver
+                self.env['X15_MUSIC'] = str(val)
+                self.udp_key('M %d' % val)
             self.log('setting: %s=%d' % (key, val))
         elif c in ('jog', 'media', 'knob-btn', 'knob-tilt'):
             line = P.receiver_key_line(cmd)

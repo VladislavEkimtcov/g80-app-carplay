@@ -314,13 +314,13 @@ class Relay(object):
     SETTLE_S = 0.4                       # title and artist may come in two messages
 
     def __init__(self, snd, audio, source, pause=None, can=None, log=None, clock=time.time,
-                 hold_s=15.0, sound=True, title=True):
+                 hold_s=15.0, on=True):
         self.snd, self.audio, self.source, self.can = snd, audio, source, can
         self.pause = pause or (lambda: None)
         self.log_out = log or (lambda s: None)
         self.clock = clock
         self.hold_s = hold_s
-        self.sound, self.title = sound, title
+        self.on = on
         self.lock = threading.RLock()
         self.port_cv = threading.Condition(self.lock)
         self.events = collections.deque(maxlen=400)
@@ -381,7 +381,7 @@ class Relay(object):
         lane = self.lane(meta)
         self.lock.acquire()
         try:
-            if lane is None or not self.sound or self.stopped:
+            if lane is None or not self.on or self.stopped:
                 self.log('stream type %s %s format %s: not played' % (meta.get('type'), meta.get('audioType'),
                                                                      meta.get('audioFormat')))
                 return None
@@ -440,23 +440,16 @@ class Relay(object):
         finally:
             self.lock.release()
 
-    def set(self, what, on):
-        """The menu's switches. Sound off gives the source back at once; on starts with the next stream."""
+    def set(self, on):
+        """The menu's switch. Off gives the source back and clears the song at once; on starts with the next stream."""
         self.lock.acquire()
         try:
-            self.log('%s %s' % (what, 'on' if on else 'off'))
-            if what == 'title':
-                self.title = on
-                if not on:
-                    self._text_off()
-                elif self.state == 'hold':
-                    self._text_on()
-            else:
-                self.sound = on
-                if not on and self.state in ('claim', 'hold'):
-                    self._release()
-                elif not on:
-                    self.want = False
+            self.log('switched %s' % ('on' if on else 'off'))
+            self.on = on
+            if not on and self.state in ('claim', 'hold'):
+                self._release()
+            elif not on:
+                self.want = False
         finally:
             self.lock.release()
 
@@ -637,7 +630,7 @@ class Relay(object):
     # -- the cluster
     def _text_on(self):
         line = song_line(self.np.title, self.np.artist)
-        if self.title and line:
+        if line:
             self.scroll.set(line, self.clock())
             self._state_frame()
 
@@ -710,7 +703,7 @@ class Relay(object):
                     self._car(kind, a, b, now)
             self.watching = active
             s = self.state
-            if s == 'idle' and self.want and self.sound:
+            if s == 'idle' and self.want and self.on:
                 self._claim(now)
             elif s == 'claim' and self.main_at is None:
                 if now - self.state_at > self.CLAIM_MAX_S:
@@ -724,7 +717,7 @@ class Relay(object):
                 self.audio.put('play 1')
             elif s == 'retry' and now - self.state_at >= self.RETRY_S[self.fails - 1]:
                 self.go('idle')
-                self.want = self.sound and self.media
+                self.want = self.on and self.media
             elif s == 'release' and (not self.player or now - self.state_at > 2.0):
                 self.snd.put('main 0')
                 self.go('idle')
@@ -747,7 +740,7 @@ class Relay(object):
         if self.line_at is not None and now >= self.line_at:
             self.line_at = None
             self._text_on()
-        if self.mix_open or not self.title:
+        if self.mix_open:
             return                               # the car talks (VR, call): the text waits
         t = self.scroll.step(now)
         if t is not None and self.snd.put('text %s' % cp_tp.hexs(cp_snd.tp_line(t))):
@@ -788,7 +781,7 @@ class Relay(object):
                 pass
 
 
-def make(cpaudio, dev='hw:0,1', pause=None, can=None, log=None, hold_s=15.0, title=True, outdir=None,
+def make(cpaudio, dev='hw:0,1', pause=None, can=None, log=None, hold_s=15.0, outdir=None,
          snd_cmd=None, player=None, source=None):
     """The relay with its real helpers and a timer thread; None when it cannot work here."""
     log = log or (lambda s: None)
@@ -800,7 +793,7 @@ def make(cpaudio, dev='hw:0,1', pause=None, can=None, log=None, hold_s=15.0, tit
     snd = LineProc('cp_snd', cmd[0], cmd[1], lambda s: box[0].on_snd(s), log)
     audio = LineProc('cpaudio', [cpaudio, '--player', player or PLAYER % dev], None, lambda s: box[0].on_audio(s),
                      log, os.path.join(outdir, 'cpaudio.err') if outdir else None)
-    r = Relay(snd, audio, source or SourceLog(), pause, can, log, hold_s=hold_s, title=title)
+    r = Relay(snd, audio, source or SourceLog(), pause, can, log, hold_s=hold_s)
     box.append(r)
 
     def run():
