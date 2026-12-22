@@ -175,6 +175,7 @@ static int sim(logic_t *g)
 /* ------------------------------------------------------------------ the devices */
 #include <dirent.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <linux/input.h>
 #include <linux/uinput.h>
 
@@ -226,15 +227,15 @@ static void dev_emit(int code, int val)
     put(EV_SYN, SYN_REPORT, 0);
 }
 
-static int any_down(void)               /* 1 = a key of the car's device is held (or it cannot be asked) */
+static int any_down(void)               /* the code of a held key of the car's device, 0 = none, -1 = cannot be asked */
 {
     uint8_t k[BITS];
     memset(k, 0, sizeof k);
     if (ioctl(bfd, EVIOCGKEY(sizeof k), k) < 0)
-        return 1;
-    for (unsigned i = 0; i < sizeof k; i++)
-        if (k[i])
-            return 1;
+        return -1;
+    for (int c = 0; c <= KEY_MAX; c++)
+        if (k[c / 8] & (1 << (c % 8)))
+            return c;
     return 0;
 }
 
@@ -378,6 +379,7 @@ static int run(logic_t *g, const char *buttons, const char *uinput)
     char node[64] = "";
     int64_t t0 = mono_ms(), hb;
     alarm(10);
+    setpriority(PRIO_PROCESS, 0, -15);  /* root only: a button must not wait for the picture */
     signal(SIGTERM, on_term);
     signal(SIGINT, on_term);
     signal(SIGHUP, on_term);
@@ -407,8 +409,10 @@ static int run(logic_t *g, const char *buttons, const char *uinput)
             ioctl(bfd, EVIOCGRAB, 0);
         }
         if (mono_ms() - t0 > 4000) {
+            char b[60];
+            snprintf(b, sizeof b, "button %d is held", any_down());
             errno = EBUSY;
-            return fail("a button is held");
+            return fail(b);
         }
         usleep(30000);
     }

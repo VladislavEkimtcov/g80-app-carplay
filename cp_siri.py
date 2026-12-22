@@ -413,7 +413,8 @@ def make(cpsiri, cpkeys, ask, ready, speech=None, log=None, hold_ms=500, duplex=
         args += ['--mic-status', mic_status]
     audio = LineProc('cpsiri', args, None, lambda s: box[0].on_audio(s), log, err('cpsiri.err'))
     snd = LineProc('cp_snd', cmd[0], cmd[1], lambda s: box[0].on_snd(s), log)
-    s = Siri(keys, audio, snd, source or cp_music.SourceLog(), ask, ready, speech, log, on=on)
+    # only what is opened from now on counts: an old "open" in the log may be from before a restart
+    s = Siri(keys, audio, snd, source or cp_music.SourceLog(back=0), ask, ready, speech, log, on=on)
     box.append(s)
 
     def run():

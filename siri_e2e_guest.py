@@ -170,8 +170,12 @@ def main():
           until(lambda: stand_ins() == 0, 2), 'CarPlay killed in the middle of a hold: channel closed, buttons free: %r' % got)
     t.new(1)
 
+    b.key(30, 1)                                     # another button is held when the session begins
     w = World()
-    check(until(lambda: w.s.taken, 10), 'the button is taken (%r)' % w.s.taken)
+    until(lambda: w.s.taken, 3)
+    held = w.s.taken
+    b.key(30, 0)
+    check(not held and until(lambda: w.s.taken, 10), 'the button is taken, but not while another one is held')
     time.sleep(1)
     t.new(0)
     b.hold(1.6)
