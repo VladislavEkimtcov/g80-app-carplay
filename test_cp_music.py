@@ -510,6 +510,17 @@ def level(pcm, hz, at, secs):
     return 2 * math.hypot(re, im) / max(1, len(v))
 
 
+def levels(pcm):
+    """[(1000 Hz, 3000 Hz)] amplitude of each 20 ms: whole periods of both, so a lost packet spoils one block only."""
+    n = 960 * 4
+    return [(level(pcm[i:i + n], 1000, 0, 0.02), level(pcm[i:i + n], 3000, 0, 0.02))
+            for i in range(0, len(pcm) - n + 1, n)]
+
+
+def near(got, want, tol):
+    return abs(got - want) <= tol
+
+
 def t_cpaudio(tmp):
     import dcard
     exe, lib = build(tmp)
@@ -560,10 +571,15 @@ def t_cpaudio(tmp):
     pcm = open(out, 'rb').read()
     secs = len(pcm) / 192000.0
     check(5.5 < secs < 6.7, 'about 6 s of sound (%.2f)' % secs)
-    check(abs(level(pcm, 1000, 1.0, 0.5) - 8000) < 300, 'music at its level, right byte order (%d)' % level(pcm, 1000, 1.0, 0.5))
-    m, v = level(pcm, 1000, 3.0, 0.4), level(pcm, 3000, 3.0, 0.4)
-    check(abs(m - 1600) < 250 and abs(v - 8000) < 500, 'under the voice the music is 14 dB down (%d, voice %d)' % (m, v))
-    check(abs(level(pcm, 1000, 4.7, 0.4) - 8000) < 300, 'and back up after it (%d)' % level(pcm, 1000, 4.7, 0.4))
+    # What is played when follows this computer's clock, a busy one is late: so not "at 3.0 s", but what comes after what
+    b = levels(pcm)
+    both = [i for i, (m, v) in enumerate(b) if near(v, 8000, 500) and near(m, 1600, 250)]
+    alone = [i for i, (m, v) in enumerate(b) if near(m, 8000, 300) and v < 300]
+    check(len(both) >= 20, 'under the voice the music is 14 dB down (%d blocks of 20 ms)' % len(both))
+    mid = both[len(both) // 2] if both else 0
+    check(len([i for i in alone if i < mid]) >= 40, 'music at its level, right byte order, before it')
+    check(len([i for i in alone if i > mid]) >= 40, 'and back up after it')
+    check(len([1 for m, v in b if v > 7000 and m > 3000]) <= 15, 'the voice is never under loud music for long')
     check(st['m_bad'] == '0' and st['v_bad'] == '1' and st['m_lost'] == '2', 'counts: %r' % st)
     check(int(st['m_under']) <= 2 and st['m_over'] == '0', 'no starving, no overflow: %r' % st)
 

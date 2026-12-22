@@ -300,43 +300,25 @@ CONFIG = {
 _KEY_RE = re.compile(r'^[A-Z][A-Z0-9_]*$')
 
 # MENU button toggle items (app.json "menu_items", launcher 1.7.0): (menu_id, config_key, label_prefix).
-# The launcher lists no app with more than 6 items, so the two start-up settings share one: each tap is the next
-# of its four states (START_STATES).
+# Launchers before 1.9.0 list no app with more than 6 "menu_items"; what is over is in "menu_more", which they ignore.
 MENU_TOGGLES = (
     ('ride-out', 'RIDE_OUT', 'Bad cable guard'),
-    ('on-plug', 'CARPLAY_ON_PLUG', 'Auto-start'),
+    ('on-plug', 'CARPLAY_ON_PLUG', 'Auto-start on plug'),
     ('music', 'MUSIC', 'Enable audio relay'),
     ('siri', 'SIRI', 'Siri on voice button'),
     ('jukebox', 'JUKEBOX_TILE', 'Replace jukebox icon'),
+    ('warm-boot', 'WARM_AT_BOOT', 'Prewarm at boot'),
 )
-START_STATES = ((1, 1), (1, 0), (0, 1), (0, 0))         # CARPLAY_ON_PLUG, WARM_AT_BOOT
-TOGGLE_KEYS = tuple([t[1] for t in MENU_TOGGLES] + ['WARM_AT_BOOT'])
+TOGGLE_KEYS = tuple([t[1] for t in MENU_TOGGLES])
 TOGGLE_BY_ID = dict([(t[0], t) for t in MENU_TOGGLES])
 
 
-def _on(v):
-    return 'On' if v else 'Off'
-
-
-def menu_toggle_label(menu_id, cfg):
-    """'Bad cable guard: On', 'Auto-start: On, prewarm: Off' for a toggle item id, or None."""
+def menu_toggle_label(menu_id, val):
+    """'Bad cable guard: On' for a toggle item id, or None."""
     t = TOGGLE_BY_ID.get(menu_id)
     if t is None:
         return None
-    if menu_id == 'on-plug':
-        return '%s: %s, prewarm: %s' % (t[2], _on(cfg.get(t[1])), _on(cfg.get('WARM_AT_BOOT')))
-    return '%s: %s' % (t[2], _on(cfg.get(t[1])))
-
-
-def menu_toggle_next(menu_id, cfg):
-    """[(config key, new value)] of a tap: only what changes."""
-    key = TOGGLE_BY_ID[menu_id][1]
-    if menu_id != 'on-plug':
-        return [(key, 0 if cfg.get(key) == 1 else 1)]
-    keys = (key, 'WARM_AT_BOOT')
-    now = tuple([1 if cfg.get(k) == 1 else 0 for k in keys])
-    new = START_STATES[(START_STATES.index(now) + 1) % len(START_STATES)]
-    return [(k, v) for k, v, old in zip(keys, new, now) if v != old]
+    return '%s: %s' % (t[2], 'On' if val else 'Off')
 
 
 def update_config_text(text, updates):

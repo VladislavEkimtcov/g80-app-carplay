@@ -416,13 +416,13 @@ static int end_player(pid_t pid, int fd, int wait_ms)
 {
     int st = 0;
     close(fd);
-    for (int t = 0; t < wait_ms; t += 10) {
+    for (int64_t end = mono_ms() + wait_ms; mono_ms() < end;) {
         if (waitpid(pid, &st, WNOHANG) == pid)
             return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
         usleep(10000);
     }
     kill(pid, SIGKILL);
-    for (int t = 0; t < 200; t += 10) {
+    for (int64_t end = mono_ms() + 200; mono_ms() < end;) {
         if (waitpid(pid, &st, WNOHANG) == pid)
             return 137;
         usleep(10000);
@@ -602,7 +602,9 @@ int main(int argc, char **argv)
     quitting = 1;
     pthread_cond_broadcast(&cv);
     pthread_mutex_unlock(&mu);
-    for (int i = 0; i < 250; i++) {     /* fade 11 ms, player at most 1.7 s; a stuck write() is left behind */
+    for (int64_t end = mono_ms() + 2500; mono_ms() < end;) {   /* fade 11 ms, player at most 1.7 s; a stuck write()
+                                                                is left behind. The clock, not a count of naps: a
+                                                                nap can take 16 ms (CarPlay waits 4 s, then kills) */
         pthread_mutex_lock(&mu);
         int done = mixer_done;
         pthread_mutex_unlock(&mu);
