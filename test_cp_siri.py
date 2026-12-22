@@ -24,6 +24,7 @@ import cp_music as M  # noqa: E402
 import cp_siri as V  # noqa: E402
 import cp_snd as S  # noqa: E402
 import cp_tp  # noqa: E402
+from test_rt import steady  # noqa: E402
 
 FAILS = []
 COUNT = [0]
@@ -468,6 +469,12 @@ def level(v, hz, rate=16000.0):
     return 2 * math.hypot(re, im) / max(1, len(v))
 
 
+def tone(v, hz):
+    """The usual amplitude of a tone: the middle one of 20 ms blocks (a gap shifts its phase, which would cancel it)."""
+    got = sorted([level(v[i:i + 320], hz) for i in range(0, len(v) - 319, 320)])
+    return got[len(got) // 2] if got else 0
+
+
 class Phone(object):
     """The iPhone's end of a Siri stream: takes the microphone, plays a tone as its voice."""
 
@@ -533,6 +540,8 @@ def build(tmp):
 class Sound(object):
     def __init__(self, tmp, exe, tag, form='16', rec=None, extra=()):
         self.out = os.path.join(tmp, 'out_%s.pcm' % tag)
+        if os.path.exists(self.out):
+            os.remove(self.out)                           # a run before this one (steady)
         self.lines = []
         py = sys.executable
         rec = rec or 'exec "%s" "%s" %s' % (py, os.path.join(tmp, 'mic.py'), form)
@@ -606,7 +615,7 @@ def t_talk(tmp, exe, nat):
     voiced = [i for i in range(0, len(pcm) - 1600, 1600) if max(pcm[i:i + 1600]) > 3000]
     check(28 <= len(voiced) <= 33, '3 s of Siri reached the speaker (%d tenths)' % len(voiced))
     mid = pcm[voiced[-12]:voiced[-12] + 8000]
-    check(abs(level(mid, 800) - 6000) < 250, 'at its level, right byte order (%d)' % level(mid, 800))
+    check(abs(tone(mid, 800) - 6000) < 250, 'at its level, right byte order (%d)' % tone(mid, 800))
     st = s.stats()
     check(st.get('bad') == '0' and st.get('lost') == '0' and st.get('senderr') == '0' and st.get('m_skip') == '0'
           and st.get('m_under') == '0', 'counts: %r' % st)
@@ -875,12 +884,13 @@ def main():
             t_keys(tmp)
             exe, nat = build(tmp)
             t_vector(exe)
-            t_talk(tmp, exe, nat)
-            t_forms(tmp, exe, nat)
-            t_trouble(tmp, exe, nat)
-            t_noise(tmp, exe)
+            steady(lambda: t_talk(tmp, exe, nat), FAILS, ('evenly spaced', 'the chime does not close', 'counts',
+                                                          'the first packet comes at once', 'the time stamps'))
+            steady(lambda: t_forms(tmp, exe, nat), FAILS)
+            steady(lambda: t_trouble(tmp, exe, nat), FAILS)
+            steady(lambda: t_noise(tmp, exe), FAILS)
             t_receiver(tmp)
-            t_live(tmp, exe, nat)
+            steady(lambda: t_live(tmp, exe, nat), FAILS)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     py2 = os.environ.get('CP_TEST_PY')

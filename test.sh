@@ -10,34 +10,21 @@ echo "== build.sh"
 bash -n "$D/hud_emulator_e2e.sh" "$D/hud_yield_e2e.sh" "$D/siri_emulator_e2e.sh" "$D/tile_emulator_e2e.sh"
 python3 "$G80_PLATFORM/sdk/python/g80guide/py26_lint.py" "$D/tile_e2e_guest.py"
 
-echo "== lib/ selftests"
+# every suite runs, also after a failure: one that fails must not hide the next
+failed=()
+suite() {
+    echo "== $1"
+    (cd "$D/$(dirname "$1")" && python3 "$(basename "$1")" ${2:+"$2"}) || failed+=("$1")
+}
 for m in cp_crypto.py bplist.py iap2auth.py mdns.py x6_carplay.py x8_receiver.py; do
-    echo "--- $m selftest"
-    (cd "$D/lib" && python3 "$m" selftest)
+    suite "lib/$m" selftest
 done
-
-echo "== lib/test_cpstream.py"
-python3 "$D/lib/test_cpstream.py"
-
-echo "== lib/test_x15.py"
-python3 "$D/lib/test_x15.py"
-
-echo "== test_cp_music.py"
-python3 "$D/test_cp_music.py"
-
-echo "== test_cp_siri.py"
-python3 "$D/test_cp_siri.py"
-
-echo "== test_cp_tile.py"
-python3 "$D/test_cp_tile.py"
-
-echo "== test_cp_hud.py"
-python3 "$D/test_cp_hud.py"
-
-echo "== test_cp_service.py"
-python3 "$D/test_cp_service.py"
-
-echo "== test_carplay.py"
-python3 "$D/test_carplay.py"
-
+for t in lib/test_cpstream.py lib/test_x15.py test_cp_music.py test_cp_siri.py test_cp_tile.py test_cp_hud.py \
+         test_cp_service.py test_carplay.py; do
+    suite "$t"
+done
+if [ ${#failed[@]} -gt 0 ]; then
+    echo "FAILED: ${failed[*]}" >&2
+    exit 1
+fi
 echo "ALL CARPLAY TESTS PASSED"

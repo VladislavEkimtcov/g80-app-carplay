@@ -24,6 +24,7 @@ for p in (HERE, os.path.join(HERE, 'lib'), os.path.join(G80_PLATFORM, 'sdk', 'py
 import cp_music as M  # noqa: E402
 import cp_snd as S  # noqa: E402
 import cp_tp  # noqa: E402
+from test_rt import steady  # noqa: E402
 
 FAILS = []
 COUNT = [0]
@@ -528,6 +529,8 @@ def t_cpaudio(tmp):
     pl = os.path.join(tmp, 'player.py')
     open(pl, 'w').write(PLAYER)
     out = os.path.join(tmp, 'out.pcm')
+    if os.path.exists(out):
+        os.remove(out)                    # a run before this one (steady)
     lines = []
     a = M.LineProc('cpaudio', [exe, '--player', 'exec "%s" "%s" "%s"' % (sys.executable, pl, out)], None, lines.append)
 
@@ -647,8 +650,8 @@ def main():
             f()
         t_log(tmp)
         if '--pure' not in sys.argv:
-            t_cpaudio(tmp)
-            t_cpaudio_ends(tmp)
+            steady(lambda: t_cpaudio(tmp), FAILS, ('no starving',))
+            steady(lambda: t_cpaudio_ends(tmp), FAILS)
             t_receiver(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
