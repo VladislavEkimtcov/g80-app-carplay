@@ -10,6 +10,7 @@
    {"id":"siri","label":"Siri on voice button: Off","stay":true}
  ],
  "menu_more":[
+   {"id":"voice","label":"CarPlay directions: On","stay":true},
    {"id":"jukebox","label":"Replace jukebox icon: Off","stay":true},
    {"id":"warm-boot","label":"Prewarm at boot: On","stay":true}
  ],

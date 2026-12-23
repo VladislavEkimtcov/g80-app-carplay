@@ -31,7 +31,6 @@ import cp_tp  # noqa: E402
 
 OURS = cp_snd.OURS
 CAR_LOG = '/log_data/log/log.log'
-MAP_CONF = ('/navi_data/UserData/NA/ConfigSetting.dat', '/navi_data/UserData/NA/ConfigSetting_CRC.dat')
 PLAYER = 'exec aplay -q -D %s -t raw -f S16_LE -r 48000 -c 2 --buffer-time=120000 --period-time=20000'
 VOICE_DEV = 'plughw:0,0'                # where the car's own prompts play
 PCM_48K_STEREO = 0x8000                  # the AirPlay audioFormat bit
@@ -194,33 +193,13 @@ def state_frame(op=0x07, track=0, secs=None):
 
 
 # ------------------------------------------------------------------ the factory's MICOM log
-def saved_face(paths=MAP_CONF):
-    """The voice button of the car's map as AppNavi saved it: 0, 1 = crossed out, None = no such file. Read only.
-    The plain name is written at the first change after a start; before that only the _CRC copy is there."""
-    for p in paths:
-        try:
-            f = open(p, 'rb')
-            try:
-                d = bytearray(f.read(4096))
-            finally:
-                f.close()
-        except (IOError, OSError):
-            continue
-        if len(d) == 1497 and d[0x79] in (0, 1):
-            return d[0x79]
-    return None
-
-
 class SourceLog(object):
     """New '01 10 SRC MUTE' (main source) and '01 12 CH ON' (mixed channel) lines of the car's log. Our own
-    calls are logged by the same process, so they come back here too. And ('face', 0 | 1, 0): the voice button of the
-    map's volume pop-up (the talking head; 1 = crossed out), which AppNavi logs at its start and at every press."""
+    calls are logged by the same process, so they come back here too."""
     LINE = re.compile(r'MMus\[\d+\]:.*MW to Micom\(6\) ?: ?01 (10|12) 00 02 ([0-9a-fA-F]{2}) ([0-9a-fA-F]{2})')
-    FACE = re.compile(r'AppNavi\[\d+\]:.*mute_guidance \[([01])\] \[[01]\]')
 
-    def __init__(self, path=CAR_LOG, back=2 * 1024 * 1024, conf=MAP_CONF):
-        self.path, self.back, self.conf = path, back, conf
-        self.face = None                 # what start() found: 0, 1, None = not known
+    def __init__(self, path=CAR_LOG, back=2 * 1024 * 1024):
+        self.path, self.back = path, back
         self.pos = None
         self.ino = None
         self.rest = b''
@@ -242,16 +221,11 @@ class SourceLog(object):
                 m = self.LINE.search(line.decode('ascii', 'replace'))
                 if m:
                     out.append(('main' if m.group(1) == '10' else 'mix', int(m.group(2), 16), int(m.group(3), 16)))
-            elif b'mute_guidance [' in line:
-                m = self.FACE.search(line.decode('ascii', 'replace'))
-                if m:
-                    out.append(('face', int(m.group(1)), 0))
         return out
 
     def start(self):
-        """Look back from the end -> the car's newest real source (src, mute), or None. The map's voice button: .face"""
+        """Look back from the end -> the car's newest real source (src, mute), or None."""
         self.rest = b''
-        self.face = saved_face(self.conf)            # the log knows better, if it still has a line
         try:
             st = os.stat(self.path)
             self.ino = st.st_ino
@@ -259,7 +233,6 @@ class SourceLog(object):
         except (IOError, OSError):
             self.pos = None
             return None
-        self.face = ([self.face] + [x[1] for x in ev if x[0] == 'face'])[-1]
         for k, src, mute in reversed(ev):
             if k == 'main' and src != OURS and src not in TRANSIENT and src != 0xFF:
                 return (src, mute)
@@ -384,7 +357,7 @@ class Relay(object):
     SETTLE_S = 0.4                       # title and artist may come in two messages
 
     def __init__(self, snd, audio, source, pause=None, can=None, log=None, clock=time.time,
-                 hold_s=15.0, on=True, navi=False):
+                 hold_s=15.0, on=True, navi=False, voice=True):
         self.snd, self.audio, self.source, self.can = snd, audio, source, can
         self.pause = pause or (lambda: None)
         self.log_out = log or (lambda s: None)
@@ -392,8 +365,8 @@ class Relay(object):
         self.hold_s = self.hold_now = hold_s
         self.on = on
         self.navi = navi                 # directions are heard over the car's own source too
-        self.vmute = False               # the driver has switched directions off (MUTE on the wheel, or the map's button)
-        self.face = None                 # the map's own voice button, as last seen: 1 = crossed out
+        self.voice = voice               # the menu's switch for CarPlay's own directions; the car's map is not its business
+        self.vmute = False               # MUTE on the wheel: CarPlay's and the car map's are off (until the session ends)
         self.speaking = False            # a direction is being spoken
         self.chiming = False
         self.say = None                  # our prompt over the car's own source: ask, lead, play, end
@@ -495,7 +468,7 @@ class Relay(object):
             return True
         if not self.audio.start():
             return False
-        if self.vmute:
+        if self._silent():
             self.audio.put('vmute 1')
         return True
 
@@ -515,7 +488,7 @@ class Relay(object):
     def command(self, plist):
         """The phone's /command: duckAudio before a spoken direction, unduckAudio after it."""
         kind = plist.get('type')
-        if kind not in ('duckAudio', 'unduckAudio') or (self.vmute and kind == 'duckAudio'):
+        if kind not in ('duckAudio', 'unduckAudio') or (self._silent() and kind == 'duckAudio'):
             return                               # nothing will be said: the music stays as loud as it is
         p = plist.get('params')
         p = p if isinstance(p, dict) else plist
@@ -547,33 +520,40 @@ class Relay(object):
         finally:
             self.lock.release()
 
+    def set_voice(self, on):
+        """The menu: CarPlay's spoken directions, over its own music and over the car's source. On also ends what MUTE on
+        the wheel switched off, or the switch would seem dead."""
+        self.lock.acquire()
+        try:
+            self.log('CarPlay\'s directions switched %s in the menu' % ('on' if on else 'off'))
+            self.voice = on
+            if on:
+                self.vmute = False
+            if self.audio.alive():
+                self.audio.put('vmute %d' % self._silent())
+            if not on and self.say is not None and not self.chiming:
+                self._say_stop()
+        finally:
+            self.lock.release()
+
+    def _silent(self):
+        return self.vmute or not self.voice
+
     def mute(self):
         """MUTE on the wheel: directions off or on, the car's own map voice too. A chime says which."""
         self.lock.acquire()
         try:
             if self.stopped or not self._audio_up():
                 return
-            self._vmute(not self.vmute, 'by the driver')
+            self.vmute = not self.vmute
+            self.log('directions switched %s by the driver' % ('off' if self.vmute else 'on'))
+            self.audio.put('vmute %d' % self._silent())
+            if self.vmute and cp_snd.MAP_CH in self.mix_open:
+                self._hush()
             self.chiming = True
             self.audio.put('chime %d' % (not self.vmute))
         finally:
             self.lock.release()
-
-    def _vmute(self, off, how):
-        self.vmute = bool(off)
-        self.log('directions switched %s %s' % ('off' if self.vmute else 'on', how))
-        self.audio.put('vmute %d' % self.vmute)
-        if self.vmute and cp_snd.MAP_CH in self.mix_open:
-            self._hush()
-
-    def _face(self, crossed):
-        """The voice button on the car's map counts for CarPlay's directions, too. AppNavi repeats its line: only a
-        change counts, so MUTE on the wheel holds until the button is pressed. No notes: the screen shows it."""
-        if crossed is None or crossed == self.face:
-            return
-        first, self.face = self.face is None, crossed
-        if self.vmute != bool(crossed) and not (first and self.vmute):
-            self._vmute(crossed, 'by the voice button on the car\'s map')
 
     def mute_mode(self):
         """For cpkeys: 0 = MUTE is the car's, 1 = held it is ours, 2 = a direction is spoken now: a press is ours too."""
@@ -853,10 +833,7 @@ class Relay(object):
         self.go('retry')
 
     def _car(self, kind, a, b, now):
-        """One line of the car's log."""
-        if kind == 'face':
-            self._face(a)
-            return
+        """One line of the car's MICOM log."""
         if kind == 'mix':
             if a == cp_snd.SAY_CH:
                 own = [x for x in self.say_sent if x[0] == (1 if b else 0)]
@@ -979,7 +956,6 @@ class Relay(object):
                 if not self.snd.alive():
                     self.snd.start()             # its start takes a second or more: before the music needs it
                 self.mix_open.clear()
-                self._face(getattr(self.source, 'face', None))
                 self.log('the car\'s source: %s' % ('0x%02x' % got[0] if got else 'not in its log'))
             elif active:
                 for kind, a, b in self.source.poll():
@@ -1069,7 +1045,7 @@ class Relay(object):
 
 
 def make(cpaudio, dev='hw:0,1', pause=None, can=None, log=None, hold_s=15.0, outdir=None,
-         snd_cmd=None, player=None, source=None, on=True, navi=False, voice_player=None):
+         snd_cmd=None, player=None, source=None, on=True, navi=False, voice_player=None, voice=True):
     """The relay with its real helpers and a timer thread; None when it cannot work here."""
     log = log or (lambda s: None)
     cmd = snd_cmd or snd_command()
@@ -1081,7 +1057,7 @@ def make(cpaudio, dev='hw:0,1', pause=None, can=None, log=None, hold_s=15.0, out
     audio = LineProc('cpaudio', [cpaudio, '--player', player or PLAYER % dev,
                                  '--voice-player', voice_player or PLAYER % VOICE_DEV], None, lambda s: box[0].on_audio(s),
                      log, os.path.join(outdir, 'cpaudio.err') if outdir else None)
-    r = Relay(snd, audio, source or SourceLog(), pause, can, log, hold_s=hold_s, on=on, navi=navi)
+    r = Relay(snd, audio, source or SourceLog(), pause, can, log, hold_s=hold_s, on=on, navi=navi, voice=voice)
     box.append(r)
 
     def run():

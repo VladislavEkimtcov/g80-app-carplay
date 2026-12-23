@@ -187,7 +187,7 @@ carplay.log lines: `ride out n (<why>)`, `re-acquire n: ...`, `picture back x s 
 |---|---|---|
 | HOME, MAP, climate / app keys, volume, mode, steering wheel | evdev listen / pass-through tricks | UISM's own: Apps goes to the background, the app gets `bg` (and `N reset` releases any held knob state), the picture stops, the phone stays connected |
 | BACK (press / release) | minimize | with `JOG=knob` (default), while the picture is up (state `live`): `back-handled` and CarPlay **`AC Back`** (`N back 1`/`0` on knob HID uuid `3`); on the plug-in / connecting / ended / error screens BACK parks (the phone has nothing to go back in; the release is still forwarded so no AC Back stays held). With `JOG=none` or `swipe`: `back-handled` and `park` (fallback). A held BACK does nothing more (the `long` status never came from UISM on the car; removed 2026-12-12) |
-| MENU | swallowed | the launcher's app menu (spec 30 §5.2, launcher 1.7.0 `menu_items`; CarPlay never sees the key): **Back to CarPlay** / **Minimize** (= park) / **Clear navi arrow** (`menu hud-clear` → engine `hud-clear` → receiver key line `H clear`, docs/43 §4.1k; then back to CarPlay) / **Bad cable guard: On/Off** (`menu ride-out`, toggles `RIDE_OUT`, stays in menu) / **Auto-start on plug: On/Off** (`menu on-plug`, toggles `CARPLAY_ON_PLUG`, stays in menu) / **Enable audio relay: On/Off** (`menu music`, toggles `MUSIC`: sound and song, §11, stays in menu) / **Siri on voice button: On/Off** (`menu siri`, `SIRI`, §12) / **Replace jukebox icon: On/Off** (`menu jukebox`, `JUKEBOX_TILE`, §13) / **Prewarm at boot: On/Off** (`menu warm-boot`, toggles `WARM_AT_BOOT`, stays in menu; in `menu_more`: shown by launcher 1.9.0 and later, whose menu scrolls) / **Stop CarPlay** (the launcher's `quit`: session torn down, app exits). Toggles write `Documents/carplay/config.txt` atomically and push live `menu-label` updates plus `set <KEY> <0|1>` to the engine; `"menu_item"` stays in `app.json` for older launchers |
+| MENU | swallowed | the launcher's app menu (spec 30 §5.2, launcher 1.7.0 `menu_items`; CarPlay never sees the key): **Back to CarPlay** / **Minimize** (= park) / **Clear navi arrow** (`menu hud-clear` → engine `hud-clear` → receiver key line `H clear`, docs/43 §4.1k; then back to CarPlay) / **Bad cable guard: On/Off** (`menu ride-out`, toggles `RIDE_OUT`, stays in menu) / **Auto-start on plug: On/Off** (`menu on-plug`, toggles `CARPLAY_ON_PLUG`, stays in menu) / **Enable audio relay: On/Off** (`menu music`, toggles `MUSIC`: sound and song, §11, stays in menu) / **Siri on voice button: On/Off** (`menu siri`, `SIRI`, §12) / **CarPlay directions: On/Off** (`menu voice`, `NAVI_VOICE`, §11.6) / **Replace jukebox icon: On/Off** (`menu jukebox`, `JUKEBOX_TILE`, §13) / **Prewarm at boot: On/Off** (`menu warm-boot`, toggles `WARM_AT_BOOT`, stays in menu; in `menu_more`: shown by launcher 1.9.0 and later, whose menu scrolls) / **Stop CarPlay** (the launcher's `quit`: session torn down, app exits). Toggles write `Documents/carplay/config.txt` atomically and push live `menu-label` updates plus `set <KEY> <0|1>` to the engine; `"menu_item"` stays in `app.json` for older launchers |
 | jog / tune spin | grabbed while the picture shows | to the phone (`J n`; `JOG=knob` sends wheel delta + rest on uuid `3`, `JOG=swipe` sends a swipe, `JOG=none` counts only) |
 | SEEK +/- | media keys | `K next/prev` (UISM did not deliver them to app 25 in M0; kept for when it does) |
 | push / tunepush, tilts (incl. diagonals) | swallowed | with `JOG=knob` (default): `push`/`tunepush` → knob Select (`N select 1`/`0`), tilts → 4-way nudge (`T x y`, `±127` for 80 ms then rest, matching Durak's diagonal mapping). With `JOG=none`/`swipe`: swallowed |
@@ -238,7 +238,7 @@ to `Documents/carplay/unit/` (temporary diagnostics).
 executed): PREWARM, PREWARM_SECS, PREWARM_PICS, PREWARM_SETTLE, OVERLAP, PLUG_SETTLE, DECODER, VIDEO_MAP, PHONE_H, JOG (`knob` default: 3rd HID device uuid `3` with `primaryInputDevice=1`, Multi-axis Controller descriptor from `steelbrain/carplay` MIT, `BACK` → `AC Back`, spin/push/tilts → knob; `swipe` / `none`: exact 2-device `/info` rollback, `BACK` parks), JOG_AXIS, LINK_GRACE,
 PHONE_SILENT_WARN, PHONE_SILENT_EXIT, NATIVE, NATIVE_QUEUE, NATIVE_AUD, MAX_FPS, AUTO_FG, REPORT, LOG_SECS, SIMULATE, HUD,
 RIDE_OUT, RIDE_OUT_SECS (the bad cable guard, §4.5; default on, 20 s),
-MUSIC, MUSIC_DEV, MUSIC_HOLD (§11; MUSIC default off), NAVI (§11.6; default off),
+MUSIC, MUSIC_DEV, MUSIC_HOLD (§11; MUSIC default off), NAVI (§11.6; default off), NAVI_VOICE (§11.6; default on),
 SIRI, SIRI_HOLD_MS, SIRI_DUPLEX (§12; SIRI default off), CALL_KEYS (§12.4; default off, not in the menu),
 CARPLAY_ON_PLUG, WARM_AT_BOOT (read by the service, §10; both default on since 1.3.0),
 JUKEBOX_TILE (read by the service, §13; default off),
@@ -487,11 +487,17 @@ Two notes tell which: down = off, up = on. Off means both: CarPlay's directions 
 and the car's own map voice is closed as it opens (`0x0112 00 00`, "hush"; its first 0.2 s or so may be heard). The factory's own setting `Mute Navigation Guidance` does it for 10 s: a fixed timer in
 UISM (docs/54 §6). Nothing in UISM is changed; with its setting on, UISM no longer sees the presses that are ours.
 
-**The voice button on the car's map** (after 1.7.0): the talking head in the pop-up behind the map's `NAVI` speaker icon.
-Crossed out = CarPlay's directions are off, too; talking = on. Every press comes from AppNavi's own log line, the state at
-the start of a session from its newest line, else from the settings file it saves (docs/54 §6); both are only read,
-nothing of the car is changed. It does the same as MUTE on the wheel, without the notes, and the last action counts.
-Neither known: directions are on. The voice commands `Turn Guidance On` / `Off` count as the button.
+**Two voices, two switches** (owner, 2026-12-23; after 1.7.0). Neither changes the other:
+
+| Switch | Silences |
+|---|---|
+| the talking head in the volume pop-up of the car's map (docs/54 §6) | the car map's voice only |
+| MENU → `CarPlay directions` (`NAVI_VOICE`, default on, saved) | CarPlay's directions only, over its music and over the car's source; the music is not lowered for them |
+| MUTE on the wheel, as above | both, until the next such press or the end of the session |
+
+CarPlay's directions open their own channel, so the car map being muted does not matter to them: in the car, beeps on `2A`
+were heard, and FM went silent under them, with the map's voice muted and with it on (docs/54 §8). Switched on in the menu,
+CarPlay's directions also end a MUTE from the wheel; switched off there, the wheel does not bring them back.
 
 Known gaps: with MUSIC switched on during a session, sound starts with the phone's next stream and the song appears
 from the next session on (the phone is asked for it when it connects). RADIO
@@ -499,7 +505,7 @@ pressed while the car's own source is already FM steps to the next band and is s
 
 Tests: `test_cp_music.py` (the relay against a scripted car, `cp_snd.py`'s allow-list, `cpaudio` with real encrypted
 packets into a real-time stand-in for `aplay`: level, byte order, ducking, losses, a direction by itself, the notes; SETUP
-on the real receiver). `audio_emulator_e2e.sh` (28 checks: directions, MUTE, SEEK, the car's map voice and its button, a call, music, with
+on the real receiver). `audio_emulator_e2e.sh` (30 checks: directions, MUTE, SEEK, the car's map voice, the two voice switches, a call, music, with
 the real Xorg, UISM, MICOM manager and ALSA, and with the map card in the slot the real AppNavi). `cp_snd.py` can open `0x01` and `0x2A`, close `0x00`, and nothing else.
 
 1.5.0: the unit's ALSA library writes 24 KB of debug lines a second to `aplay`'s stderr, which went into a file in

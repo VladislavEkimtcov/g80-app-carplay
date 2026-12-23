@@ -205,26 +205,6 @@ def t_log(tmp):
     open(p, 'w').write(mm('01 10 00 02 11 00'))
     check(s.poll() == [('main', 0x11, 0)], 'a rotated log is read from its start')
     check(M.SourceLog(p + 'x').start() is None, 'no log')
-    nav = 'Dec 10 19:16:05 localhost AppNavi[425]:  High      :: %s \n'
-    face = nav % 'Profiles SetAppliance No TemporyMutestate m_Config.Navi.mute_guidance [%d] [%d] !!'
-    open(p, 'w').write(face % (0, 1) + mm('01 10 00 02 10 00') + face % (1, 0))
-    conf = [os.path.join(tmp, 'ConfigSetting.dat'), os.path.join(tmp, 'ConfigSetting_CRC.dat')]
-    s = M.SourceLog(p, conf=conf)
-    check(s.start() == (0x10, 0) and s.face == 1, 'the voice button on the map: the newest line, the first number')
-    f = open(p, 'a')
-    f.write(nav % 'CMainFrm::ReceiveNaviTemporalMuteStart, Cancel, mute_guidance true' + face % (0, 1)); f.close()
-    check(s.poll() == [('face', 0, 0)], 'a press, and not the lines that only look like it')
-    open(p, 'w').write(mm('01 10 00 02 10 00'))
-    check(s.start() == (0x10, 0) and s.face is None, 'no line and no file: not known')
-    d = bytearray(1497); d[0x79] = 1
-    open(conf[1], 'wb').write(bytes(d))
-    check(s.start() == (0x10, 0) and s.face == 1, 'no line: as the map saved it')
-    open(conf[0], 'wb').write(bytes(bytearray(1497)))
-    check(s.start() == (0x10, 0) and s.face == 0, 'the newer file first')
-    open(p, 'a').write(face % (1, 0))
-    check(s.start() == (0x10, 0) and s.face == 1, 'a line in the log is newer than both')
-    d[0x79] = 7
-    check([open(x, 'wb').write(y) for x, y in zip(conf, (bytes(d), b'short'))] and M.saved_face(conf) is None, 'another layout: not known')
 
 
 # ------------------------------------------------------------------ the relay, with a car made of lists
@@ -484,35 +464,34 @@ def t_mute():
     check(g.snd.take() == ['say 1'] and g.audio.take() == ['vmute 1', 'chime 0', 'play 2'], 'notes without our source')
 
 
-def t_face():
-    """The voice button of the car's map (the talking head) counts for CarPlay's directions, too."""
-    g = Rig(on=False, navi=True)
-    g.car.face = 1                                   # crossed out before CarPlay started
-    g.r.tick()
-    check(g.r.vmute, 'off from the start')
+def t_voice():
+    """The menu's switch for CarPlay's own directions; the car map's voice is not its business."""
+    g = Rig(on=False, navi=True, voice=False)
     g.r.open_stream(NAVI, b'\x01' * 32)
-    check(g.audio.take()[0] == 'vmute 1', 'cpaudio is told before the first word')
-    g.car.ev = [('face', 0, 0)]; g.run(0.2)
-    check(not g.r.vmute and g.audio.take() == ['vmute 0'], 'pressed: on, and no notes, the screen shows it')
+    check(g.audio.take()[0] == 'vmute 1', 'off in the settings: cpaudio is told before the first word')
+    g.r.command({'type': 'duckAudio', 'params': {'durationMs': 500, 'volume': -14.0}})
+    check(g.audio.take() == [], 'and the music is not lowered')
+    g.run(0.2); g.snd.take()
+    g.car.ev = [('mix', 0, 1)]; g.run(0.2)
+    check('hush' not in g.snd.take(), 'the car\'s own map voice speaks on')
+    g.car.ev = [('mix', 0, 0)]; g.run(0.2)
+    g.r.mute(); g.run(1); g.r.mute()
+    check([x for x in g.audio.take() if x.startswith('vmute')] == ['vmute 1'] * 2 and not g.r.vmute, 'MUTE on the wheel does not switch it on')
+    g.r.on_audio('quiet voice'); g.run(3); g.snd.take()
+    g.r.set_voice(True)
+    check(g.audio.take()[-1:] == ['vmute 0'], 'on, live')
     g.r.on_audio('audible voice'); g.run(0.6)
-    check(g.snd.take()[-1:] == ['say 1'], 'directions are heard')
-    g.car.ev = [('face', 1, 0)]; g.run(0.2)
-    check(g.r.vmute and 'vmute 1' in g.audio.take(), 'pressed during a direction: off')
-    g.r.on_audio('quiet voice'); g.run(1)
-    g.r.mute(); g.run(0.2)
-    g.car.ev = [('face', 1, 0)] * 3; g.run(0.5)
-    check(not g.r.vmute, 'MUTE on the wheel came last: AppNavi repeating its line changes nothing')
-    g.car.ev = [('face', 0, 0)]; g.run(0.2); g.audio.take()
-    check(not g.r.vmute, 'on in both')
-    g.r.mute(); g.car.ev = [('face', 1, 0), ('face', 0, 0)]; g.run(0.2)
-    check(not g.r.vmute, 'off on the wheel, then the button twice: on')
+    check(g.snd.take()[-1:] == ['say 1'], 'a direction is heard')
+    g.audio.take()
+    g.r.set_voice(False); g.run(0.5)
+    check(g.audio.take()[0] == 'vmute 1' and 'say 0' in g.snd.take() and g.r.say is None, 'off in the middle of one: it stops, the channel is closed')
+    g.r.set_voice(True); g.r.mute()
+    check(g.r.vmute, 'MUTE on the wheel as ever')
+    g.r.set_voice(True)
+    check(not g.r.vmute and g.audio.take()[-1] == 'vmute 0', 'switched on in the menu ends it')
     g = Rig(on=False, navi=True)
-    g.r.tick()
-    check(not g.r.vmute and g.r.face is None, 'not in the log: directions are on')
-    g = Rig(on=False)
-    g.r.mute()
-    g.car.face = 0; g.r.tick()
-    check(g.r.vmute, 'switched off on the wheel before the log was read: stays off')
+    g.r.set_voice(False)
+    check(g.audio.take() == [], 'no cpaudio yet: nothing is sent')
 
 
 def t_tile():
@@ -984,7 +963,7 @@ def t_receiver(tmp):
 def main():
     tmp = tempfile.mkdtemp(prefix='cp_music_')
     try:
-        for f in (t_now_playing, t_frame, t_line, t_scroll, t_gate, t_relay_basic, t_relay_silent, t_say, t_mute, t_face, t_tile, t_relay_driver, t_relay_vr,
+        for f in (t_now_playing, t_frame, t_line, t_scroll, t_gate, t_relay_basic, t_relay_silent, t_say, t_mute, t_voice, t_tile, t_relay_driver, t_relay_vr,
                   t_relay_blocked, t_relay_off, t_relay_text, t_serve):
             f()
         t_log(tmp)

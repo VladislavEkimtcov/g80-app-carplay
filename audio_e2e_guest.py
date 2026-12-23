@@ -120,16 +120,27 @@ def meego(code):
     subprocess.call(cmd[:-1] + ['%s exec %s %s' % (env, sys.executable, f)])
 
 
+def real_map():
+    return subprocess.call('pidof AppNavi >/dev/null', shell=True) == 0
+
+
+def map_mute(path='/navi_data/UserData/NA/ConfigSetting.dat'):
+    """The voice button as the car's AppNavi saved it (docs/54 section 6): 1 = crossed out."""
+    try:
+        f = open(path, 'rb')
+        d = bytearray(f.read())
+        f.close()
+        return d[0x79]
+    except (IOError, OSError, IndexError):
+        return None
+
+
 def face(crossed):
-    """The voice of the car's map off or on. With its map card in: the real AppNavi, asked as the voice command "Turn
-    guidance off" asks it (voice and bell together). Without: the line that it logs."""
-    if subprocess.call('pidof AppNavi >/dev/null', shell=True) == 0:
-        out('     the real AppNavi')
+    """The voice of the car's map off or on, by the voice command "Turn guidance off" (voice and bell together). Only with
+    the map card in, or there is no AppNavi."""
+    if real_map():
         meego("import subprocess; subprocess.call(['dbus-send', '--session', '--type=signal', '/', "
               "'com.MnSOFT.NaviVRComm.FROM_VR_TO_NAVI', 'array:byte:0x03,0x0%d'])" % (not crossed))
-        return
-    subprocess.call(['logger', '-t', 'AppNavi[1]', '-p', 'local0.info', 'High      :: Profiles SetAppliance No '
-                     'TemporyMutestate m_Config.Navi.mute_guidance [%d] [0] !!' % crossed])
 
 
 def has(lines, what):
@@ -180,18 +191,32 @@ def main():
     got = t.new(1.5)
     check(got == [SAY, SAY_END], 'and so do ours: %r' % got)
 
-    face(1)                                          # the voice button on the car's map, through the real syslog
-    check(until(lambda: w.m.vmute, 5), 'crossed out on the map: ours are off, too')
-    check(M.saved_face() in (1, None), 'and saved')
-    t.new(0)
+    # two voices, two switches: the button on the car's map and CarPlay's own in its menu
+    face(1)
+    if real_map():
+        check(until(lambda: map_mute() == 1, 5), 'the car\'s map is muted')
+    t.new(1)
     w.direction()
     got = t.new(1.5)
-    check(got == [], 'not heard: %r' % got)
+    check(got == [SAY, SAY_END], 'ours are heard all the same: %r' % got)
+    w.m.set_voice(False)
+    w.direction()
+    got = t.new(1.5)
+    check(got == [], 'off in our menu: not heard: %r' % got)
     face(0)
-    check(until(lambda: not w.m.vmute, 5), 'pressed again: on')
+    if real_map():
+        check(until(lambda: map_mute() == 0, 5), 'the car\'s map is on again')
+    map_voice(1)
+    got = t.new(1)
+    map_voice(0)
+    check(got == [MAP] and has(t.new(1), MAP_END), 'and speaks while ours are off: %r' % got)
     w.direction()
     got = t.new(1.5)
-    check(got == [SAY, SAY_END], 'and heard: %r' % got)
+    check(got == [], 'ours stay off: %r' % got)
+    w.m.set_voice(True)
+    w.direction()
+    got = t.new(1.5)
+    check(got == [SAY, SAY_END], 'on in our menu: heard: %r' % got)
 
     # a call
     ph = T.Phone(w.nat, G.KO, G.KI)

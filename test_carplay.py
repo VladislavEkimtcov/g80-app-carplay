@@ -344,7 +344,7 @@ def test_port_pure():
     check(aj.get('menu_item') == {'id': 'hud-clear', 'label': 'Clear navi arrow'},
           'app.json: MENU item Clear navi arrow (launcher 1.5.0)')
     check([it['id'] for it in aj['menu_items']] == ['hud-clear', 'ride-out', 'on-plug', 'music', 'navi', 'siri']
-          and [it['id'] for it in aj['menu_more']] == ['jukebox', 'warm-boot'],
+          and [it['id'] for it in aj['menu_more']] == ['voice', 'jukebox', 'warm-boot'],
           'app.json: 6 menu_items (launchers before 1.9.0 drop an app with more), the rest in menu_more')
     check([it['label'] for it in aj['menu_items'][1:] + aj['menu_more']]
           == [P.menu_toggle_label(m, P.CONFIG[k][0] == 1) for m, k, _ in P.MENU_TOGGLES],
@@ -356,6 +356,8 @@ def test_port_pure():
           in open(os.path.join(HERE, 'lib', 'x15_live.py')).read(), 'the switch: the engine and the receiver agree')
     check("self.udp_key('S %d' % val)" in src_e and "parts[0] == 'S' and parts[1] in ('0', '1')"
           in open(os.path.join(HERE, 'lib', 'x15_live.py')).read(), 'the same for Siri\'s switch')
+    check("self.udp_key('V voice %d' % val)" in src_e and "parts[:2] == ['V', 'voice']"
+          in open(os.path.join(HERE, 'lib', 'x15_live.py')).read(), 'the same for CarPlay\'s own directions')
     check(all([len(P.menu_toggle_label(mid, v)) <= 30 for mid, _, _ in P.MENU_TOGGLES for v in (True, False)]),
           'app.json: all toggle menu labels fit within 30 chars')
     check("'HUD_DUMP': self.data_dir or ''" in src_e, 'engine: the relay dumps into Documents/carplay')
@@ -660,10 +662,13 @@ class Rig(object):
             open(os.path.join(self.fake, name), 'w').write(src)
         ifc = os.path.join(self.fake, 'ifconfig')
         open(ifc, 'w').write(FAKE_IFCONFIG)
-        os.chmod(ifc, 0o755)
+        syn = os.path.join(self.fake, 'sync')        # the real one waits for every disk, a network drive too (40 s seen)
+        open(syn, 'w').write('#!/bin/sh\nexit 0\n')
+        for f in (ifc, syn):
+            os.chmod(f, 0o755)
         self.env = dict(os.environ)
         self.env.update({'CP_FAKE_BIN': self.fake, 'CP_USB_ROOT': self.usb, 'CP_NET_ROOT': self.net,
-                         'CP_IFCONFIG': ifc, 'CP_RUN_BASE': self.base, 'CP_PYTHON': CHILD_PY,
+                         'CP_IFCONFIG': ifc, 'CP_SYNC': syn, 'CP_RUN_BASE': self.base, 'CP_PYTHON': CHILD_PY,
                          'CP_TEST_LOG': self.log, 'CP_TEST_GRACE': '1.5',
                          'CP_X15_PID': os.path.join(self.tmp, 'x15.pid')})
         self.q = queue.Queue()
@@ -778,6 +783,7 @@ def test_engine():
         r.plug(False)
         check(r.expect('state closing'), 'unplug -> closing')
         check(r.expect('state ended') or any(s.startswith('state idle') for s in r.seen), 'session over -> ended')
+        r.wait_event('roleswitch switch back', 20)       # the last of the three; on a busy computer after the word
         ev = r.events()
 
         def at(text):
@@ -1272,6 +1278,7 @@ def test_adapter():
         check(lines('menu-label ride-out Bad cable guard: On', 2), 'adapter: sends initial ride-out label')
         check(lines('menu-label on-plug Auto-start on plug: On', 2), 'adapter: sends initial on-plug label (on by default)')
         check(lines('menu-label navi Directions over radio: Off', 2), 'adapter: sends the directions label (off by default)')
+        check(lines('menu-label voice CarPlay directions: On', 2), 'adapter: sends the label of CarPlay\'s directions (on by default)')
         check(lines('menu-label jukebox Replace jukebox icon: Off', 2), 'adapter: sends the jukebox label (off by default)')
         check(lines('menu-label warm-boot Prewarm at boot: On', 2), 'adapter: sends initial warm-boot label (on by default)')
         check(lines('title Plug in iPhone'), 'adapter: tile says Plug in iPhone')
@@ -1313,6 +1320,9 @@ def test_adapter():
         check('setting: RIDE_OUT=0' in r.carplay_log(), 'adapter: engine got set RIDE_OUT 0')
         cfg_txt = open(os.path.join(r.data, 'config.txt')).read()
         check('RIDE_OUT=0' in cfg_txt, 'adapter: RIDE_OUT=0 saved to Documents/carplay/config.txt')
+        say('menu voice')
+        check(lines('menu-label voice CarPlay directions: Off', 2), 'adapter: CarPlay\'s directions toggled Off')
+        check('NAVI_VOICE=0' in open(os.path.join(r.data, 'config.txt')).read(), 'adapter: NAVI_VOICE=0 saved')
         say('menu jukebox')
         check(lines('menu-label jukebox Replace jukebox icon: On', 2), 'adapter: jukebox toggled On')
         check('JUKEBOX_TILE=1' in open(os.path.join(r.data, 'config.txt')).read(), 'adapter: JUKEBOX_TILE=1 saved')

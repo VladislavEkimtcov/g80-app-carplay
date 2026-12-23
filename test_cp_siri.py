@@ -1088,7 +1088,7 @@ def t_glue(tmp):
     os.makedirs(d) if not os.path.isdir(d) else None
     fuse = os.path.join(d, 'call_keys.txt')
     try:
-        for k in ('X15_MUSIC', 'X15_NAVI', 'X15_SIRI', 'X15_CALL_KEYS'):
+        for k in ('X15_MUSIC', 'X15_NAVI', 'X15_NAVI_VOICE', 'X15_SIRI', 'X15_CALL_KEYS'):
             os.environ.pop(k, None)
         rx, r = Rx(), Relay()
         X15.MUSIC, X15.CALLS, X15.SIRI = None, None, None
@@ -1117,6 +1117,8 @@ def t_glue(tmp):
         X15.music_set(rx, False)
         check(('set_navi', True) in r.got and ('set', False) in r.got and os.environ['X15_NAVI'] == '1'
               and os.environ['X15_MUSIC'] == '0', 'the two switches, live')
+        X15.navi_voice_set(False)
+        check(r.got[-1] == ('set_voice', False) and os.environ['X15_NAVI_VOICE'] == '0', 'CarPlay\'s own directions, live')
         # the fuse
         X15.calls_start(d)
         check(X15.CALLS is None and not os.path.exists(fuse), 'CALL_KEYS is off: nothing is declared')

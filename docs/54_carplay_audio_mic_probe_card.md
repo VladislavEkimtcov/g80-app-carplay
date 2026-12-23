@@ -89,8 +89,8 @@ Its mute is separate from its volume, and easy to miss [S]:
   `icon_volume02_*`, `icon_mute02_*`) in `eXUI8.exats` inside the map card's `DH_20NA.expkg`: a list of names with x, y,
   width, height, then one zlib-packed 2048 x 2048 RGBA sheet.
 * **AppNavi logs the state** at its start and at every press [S]: `Profiles SetAppliance No TemporyMutestate
-  m_Config.Navi.mute_guidance [1] [0] !!`. First number the voice, second the sound effects, 1 = muted. CarPlay follows
-  the first one (spec 80 §11.6).
+  m_Config.Navi.mute_guidance [1] [0] !!`. First number the voice, second the sound effects, 1 = muted. CarPlay's
+  directions do not depend on it (spec 80 §11.6).
 * **It is saved** in `/navi_data/UserData/NA/ConfigSetting.dat` (1497 bytes; right after a start only
   `ConfigSetting_CRC.dat` is there): byte `0x79` the voice, `0x8d` the sound effects, a checksum in the last two
   (emulator, the car's own AppNavi).
@@ -117,7 +117,8 @@ levels, `hw:0,1` and the microphone can only be learned in a car.
 ## 8. Measured over FM and with long playback
 
 * **Our beeps silenced FM** [O]: with `0x2A`, `0x01` and `0x00` the radio was gone during the beep and came back after.
-  This is not a rule for every open mix channel: see the car's own voice below.
+  This is not a rule for every open mix channel: see the car's own voice below. The map's voice mute (§6) made no
+  difference: heard, and FM silent, in one run with it on and in one with it off (Excursion 28).
 * **`0x0110 0x61` held 92 s** without the car taking the source back; the source returned to FM after [M].
 * With FM on, MICOM sends the RDS station name in `0x8323`.
 

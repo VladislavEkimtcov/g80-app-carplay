@@ -295,6 +295,8 @@ CONFIG = {
     'MUSIC_HOLD': (15, 'int', 2, 600),      # s of silence before the car's own source comes back
     # spoken directions over whatever the car itself plays (its own source stays on), section 11.6
     'NAVI': (0, 'int', 0, 1),
+    # CarPlay's own spoken directions, wherever they are heard; the car map's voice has its own button (section 11.6)
+    'NAVI_VOICE': (1, 'int', 0, 1),
     # CALL and END on the wheel for the phone's own calls (section 12.4): declares two iAP2 messages no phone was seen
     # accepting yet, so not in the menu; a try that fails is not repeated (Documents/carplay/call_keys.txt)
     'CALL_KEYS': (0, 'int', 0, 1),
@@ -339,6 +341,7 @@ MENU_TOGGLES = (
     ('music', 'MUSIC', 'Enable audio relay'),
     ('navi', 'NAVI', 'Directions over radio'),
     ('siri', 'SIRI', 'Siri on voice button'),
+    ('voice', 'NAVI_VOICE', 'CarPlay directions'),
     ('jukebox', 'JUKEBOX_TILE', 'Replace jukebox icon'),
     ('warm-boot', 'WARM_AT_BOOT', 'Prewarm at boot'),
 )

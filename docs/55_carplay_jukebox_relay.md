@@ -16,8 +16,8 @@ and 13 (tile). **[M]** measured, **[S]** read in factory source or symbols, **[R
 3. The factory map's own channel, `0x00` [M]: open again. Our beep on it cut the radio out like `0x2A` and `0x01`, but
    the radio kept playing under the car's own voice on it. Find out why first ([54](54_carplay_audio_mic_probe_card.md) §8, §9).
 
-MUTE on the wheel switches both voices, CarPlay's and the car map's, off and on; so does the voice button in the car map's
-volume pop-up (spec §11.6).
+MUTE on the wheel switches both voices, CarPlay's and the car map's, off and on. Each has its own switch, too: `CarPlay
+directions` in CarPlay's menu, and the voice button in the car map's volume pop-up (spec §11.6).
 
 Calls: [56](56_carplay_siri.md) §6.
 

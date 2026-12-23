@@ -855,6 +855,8 @@ class Live15(L14.Live):
                 res = self.tile_play(parts[2])
             elif len(parts) == 2 and parts[0] == 'V' and parts[1] in ('0', '1'):
                 res = navi_set(self, parts[1] == '1')
+            elif len(parts) == 3 and parts[:2] == ['V', 'voice'] and parts[2] in ('0', '1'):
+                res = navi_voice_set(parts[2] == '1')
             elif len(parts) == 2 and parts[0] == 'S' and parts[1] in ('0', '1'):
                 res = siri_set(self, parts[1] == '1')
             common.append_log(self.input_path, '%.3f %s -> %s\n' % (time.time() - self.t0, ' '.join(parts), res))
@@ -1266,7 +1268,8 @@ def music_relay(rx=None):
         MUSIC = cp_music.make(common.env_str('CPAUDIO', '-'), common.env_str('MUSIC_DEV', 'hw:0,1'),
                               pause=lambda: rx and rx.music_pause(), can=can, log=A.log,
                               hold_s=common.env_float('MUSIC_HOLD', 15.0, 2, 600),
-                              outdir=common.env_str('TMP', '/tmp/g80x15'), on=on('MUSIC'), navi=on('NAVI'))
+                              outdir=common.env_str('TMP', '/tmp/g80x15'), on=on('MUSIC'), navi=on('NAVI'),
+                              voice=os.environ.get('X15_NAVI_VOICE', '1') != '0')
         NO_RELAY[0] = MUSIC is None
         if MUSIC is not None:
             A.log('music: relay made (music %d, directions %d)' % (on('MUSIC'), on('NAVI')))
@@ -1292,6 +1295,14 @@ def navi_set(rx, want):
         MUSIC.set_navi(want)
     voice_set(rx)
     return 'directions %s' % ('on' if want else 'off')
+
+
+def navi_voice_set(want):
+    """The MENU switch, live: CarPlay's own directions, spoken or silent."""
+    os.environ['X15_NAVI_VOICE'] = '1' if want else '0'
+    if MUSIC is not None:
+        MUSIC.set_voice(want)
+    return 'CarPlay directions %s' % ('on' if want else 'off')
 
 
 def calls_start(outdir):
