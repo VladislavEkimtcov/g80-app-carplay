@@ -101,3 +101,25 @@ which would make a factory update fail; so the overlays go as soon as an updater
 23 emulator checks passed.
 
 The cluster draws its own Jukebox icon, so that one cannot become a CarPlay icon [I].
+
+## 5. Surround and Atmos: the buffered stream (not built)
+
+Read 2026-12-23 in the public notes and source of `luka-dev/mib2q-carplay-rgi` (Audi units, 5.1 from the iPhone working in a
+car) and `shihabal3amri/DiPlay` (AAC stereo working in a car). **[P]** = theirs, not checked by us. Both are GPL-3.0: read, do not copy.
+
+* The normal music stream (type 100) is stereo PCM whatever the receiver offers: PCM 5.1 and AAC-ELD 5.1.2 were offered on it and the phone
+  chose stereo [P]. Surround travels only in **type 103**, "main buffered audio": TCP, sent well ahead of time, the car keeps the clock.
+* **Three things switch it on, all or none** [P]: `mainBuffered` in the session SETUP answer under the key **`enabledFeatures`**;
+  `mainBufferedInfo` in `/info` (may be empty); an `audioFormats` entry `{type 103, audioType media, audioOutputFormats 0x400000,
+  audioOutputFormatsExtended [65, 23]}`. The feature without the `/info` key, or the reverse, makes the phone drop the session.
+* **Trap in our receiver:** it answers `mainBuffered` under `features`, a key the phone does not read [P]. That is why nothing
+  happens and why our sessions live. Do not correct the key alone: without `mainBufferedInfo` CarPlay would stop connecting.
+* Formats [P]: 23 = AAC-LC stereo, 39 = AAC-LC 5.1, 65 = APAC 5.1 (Apple Positional Audio Codec), 66 = APAC 5.1.2. Atmos songs came as 65.
+  40 (AAC-LC 5.1.2) alone was declined; nobody has reported offering 39. Without 23 in the list, stereo songs are skipped.
+* Per packet: ChaCha20-Poly1305 with the key `shk` from SETUP. Requests to answer: `SETRATE`, `GETANCHOR`,
+  `SETRATEANCHORTIME`, `FLUSHBUFFERED`, `SETMAGICCOOKIE`. We answer 501 to unknown ones.
+* Apple Music uses it. Spotify does not [P]; it stays on type 100.
+* No open APAC decoder was found (ffmpeg's `apac` is another codec); the Audi project's comes from a licensed Pioneer library
+  and is, in its own words, not publishable.
+
+Next, if wanted: a probe that offers `[39, 23]`, then `[65, 23]`, and logs which format the phone's SETUP picks.
