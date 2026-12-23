@@ -106,12 +106,19 @@ levels, `hw:0,1` and the microphone can only be learned in a car.
 * **`0x0110 0x61` held 92 s** without the car taking the source back; the source returned to FM after [M].
 * With FM on, MICOM sends the RDS station name in `0x8323`.
 
-* **All of this was with the car's `Navigation Volume Priority` most likely unticked**, so it does not show that the radio
-  can only be cut. Settings > Sound > Guidance has that box: "Lowers all other audio volumes when Navigation prompts are
-  playing" [S]. AppSettings stores it as `volumeRatioNavi`, 0 = ticked, 2 = unticked [S], and sends a change as
-  `0x0114 09 <value>` (`0x12` = the parking view's box, `0x11` = the map volume setting) [S]. Every log up to 2026-12-03
-  (38 of 38 starts) has 2 [M]; the value during the §8 measurements was not logged. At start the value is loaded but no
-  `0x0114 09` frame was seen, only `11 00` [M].
+* **The car's `Navigation Volume Priority` was most likely unticked**, so the cuts do not show that the radio can only be
+  cut. The box is in Settings > Sound > Guidance: "Lowers all other audio volumes when Navigation prompts are playing" [S].
+  AppSettings calls it `volumeRatioNavi`, 0 = ticked, 2 = unticked [S]. It is MICOM's audio setup value 9 (`eVolumeRatio`
+  in `DHAVN_QRPMClient.h`): set with `0x0114 09 <value>`, read with `0x0210`, tenth byte of the `0x8210` reply [S]. Every
+  reply in the car logs up to 2026-12-03 has 2 [M]. It was not read on the day of the measurements above.
+* **The car's own guidance voice over FM** (2026-12-22) [M]: right after a route was set it said "The route guidance will
+  start now." by itself, and the next sentence after a press of MAP. Each time: `0x0112 00 01`, acknowledged in 235 to
+  252 ms, AppVR opens `plughw:0,0`, speaks, closes, `0x0112 00 00`, acknowledged in 109 to 122 ms. FM was the source
+  (`0x8212` starts with `10`, RDS names kept coming). **Nothing else goes to MICOM**: no mute, no volume, no `0x0110`.
+  What happens to the radio is MICOM's own decision, and the frames are the same as for our beep on `0x00`.
+* With the guidance voice muted, MAP reaches AppNavi (`doMapkey`) but no channel opens and no `TTS data` line appears [M].
+* `0x8310 <channel> <level>` reports a turn of the volume knob; `0x4e` came while `0x61` was playing [M]. In `0x8211` the
+  third byte is the map voice's volume (`nNavi`) [S].
 
 ## 9. Still open (car only)
 
