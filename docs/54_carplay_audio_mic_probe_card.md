@@ -53,8 +53,8 @@ Rules that follow:
   current source [M]. Whoever plays has to notice and take the sound back, or let go.
 * **The volume knob follows the open channel.** With `0x2A` open it changes that channel only, and the level stays for next
   time [M].
-* **Prompts over FM:** heard [O]. The radio is cut out, not lowered, for as long as any mixed channel is open
-  (§8; not yet tried with `Navigation Volume Priority` ticked).
+* **Prompts over FM:** heard [O]. The radio went silent under our own beeps, but kept playing under the car's guidance
+  voice (§8). Why is open.
 * **The current source without a `0x0110` line** [I]: the reply to `0x0212` (`82 12`) looks like a list of recent sources,
   latest first (`b0 31 10 ...` with XM on; `10 61 b0 31 ...` after XM, FM, Jukebox, FM). If that holds, it gives a source to
   go back to when the log no longer has a `0x0110` line.
@@ -101,8 +101,8 @@ levels, `hw:0,1` and the microphone can only be learned in a car.
 
 ## 8. Measured over FM and with long playback
 
-* **Any open mix channel silences FM**; it is not lowered [M]: `0x2A`, `0x01` and `0x00` each cut the radio for as long as
-  they were open, and it came back after.
+* **Our beeps silenced FM** [O]: with `0x2A`, `0x01` and `0x00` the radio was gone during the beep and came back after.
+  This is not a rule for every open mix channel: see the car's own voice below.
 * **`0x0110 0x61` held 92 s** without the car taking the source back; the source returned to FM after [M].
 * With FM on, MICOM sends the RDS station name in `0x8323`.
 
@@ -115,15 +115,20 @@ levels, `hw:0,1` and the microphone can only be learned in a car.
   start now." by itself, and the next sentence after a press of MAP. Each time: `0x0112 00 01`, acknowledged in 235 to
   252 ms, AppVR opens `plughw:0,0`, speaks, closes, `0x0112 00 00`, acknowledged in 109 to 122 ms. FM was the source
   (`0x8212` starts with `10`, RDS names kept coming). **Nothing else goes to MICOM**: no mute, no volume, no `0x0110`.
-  What happens to the radio is MICOM's own decision, and the frames are the same as for our beep on `0x00`.
+  **FM kept playing without interruption while it spoke** [O]. Our beep on `0x00` about a minute later, with the same
+  `0x0112` frames, silenced FM. So the channel byte alone does not decide it. One difference seen in the log, not tested
+  as the cause: between the two the radio screen was opened (`0x0190 03`), the tuner was moved (`0x0120`), and the first
+  byte of the `0x8202` reply went from `01` to `03`.
 * With the guidance voice muted, MAP reaches AppNavi (`doMapkey`) but no channel opens and no `TTS data` line appears [M].
 * `0x8310 <channel> <level>` reports a turn of the volume knob; `0x4e` came while `0x61` was playing [M]. In `0x8211` the
   third byte is the map voice's volume (`nNavi`) [S].
 
 ## 9. Still open (car only)
 
-**Does FM get lowered instead of cut with `Navigation Volume Priority` ticked?** Try the map's voice (`0x00`) and CarPlay's
-directions (`0x2A`): the box may count for `0x00` only.
+**Why does FM keep playing under the car's guidance voice and go silent under our beeps (§8)?** Compare on the same screen,
+first with the map in front, then with the radio in front: the car's voice and a beep on `0x00`, then on `0x2A`.
+
+**What does `Navigation Volume Priority` change?** Try the same with it ticked; it may count for `0x00` only.
 
 
 The microphone while the USB port is in device mode (same chip).

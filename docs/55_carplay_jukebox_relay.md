@@ -13,8 +13,8 @@ and 13 (tile). **[M]** measured, **[S]** read in factory source or symbols, **[R
 2. **Maps voice over the radio** (built, 1.7.0): channel `0x2A` and `plughw:0,0`, with its own switch, `Directions over radio`.
    The radio was silent, not lowered, while a direction is spoken; not yet tried with the car's `Navigation Volume
    Priority` ticked ([54](54_carplay_audio_mic_probe_card.md) §8, §9).
-3. The factory map's own channel, `0x00` [M]: open again. It cut the radio out like `0x2A` and `0x01`, but probably with
-   `Navigation Volume Priority` unticked. Use it if only `0x00` is lowered with the box ticked ([54](54_carplay_audio_mic_probe_card.md) §9).
+3. The factory map's own channel, `0x00` [M]: open again. Our beep on it cut the radio out like `0x2A` and `0x01`, but
+   the radio kept playing under the car's own voice on it. Find out why first ([54](54_carplay_audio_mic_probe_card.md) §8, §9).
 
 MUTE on the wheel switches both voices, CarPlay's and the car map's, off and on (spec §11.6).
 
