@@ -53,7 +53,8 @@ Rules that follow:
   current source [M]. Whoever plays has to notice and take the sound back, or let go.
 * **The volume knob follows the open channel.** With `0x2A` open it changes that channel only, and the level stays for next
   time [M].
-* **Prompts over FM:** heard [O]. The radio is cut out, not lowered, for as long as any mixed channel is open (§8).
+* **Prompts over FM:** heard [O]. The radio is cut out, not lowered, for as long as any mixed channel is open
+  (§8; not yet tried with `Navigation Volume Priority` ticked).
 * **The current source without a `0x0110` line** [I]: the reply to `0x0212` (`82 12`) looks like a list of recent sources,
   latest first (`b0 31 10 ...` with XM on; `10 61 b0 31 ...` after XM, FM, Jukebox, FM). If that holds, it gives a source to
   go back to when the log no longer has a `0x0110` line.
@@ -105,6 +106,17 @@ levels, `hw:0,1` and the microphone can only be learned in a car.
 * **`0x0110 0x61` held 92 s** without the car taking the source back; the source returned to FM after [M].
 * With FM on, MICOM sends the RDS station name in `0x8323`.
 
+* **All of this was with the car's `Navigation Volume Priority` most likely unticked**, so it does not show that the radio
+  can only be cut. Settings > Sound > Guidance has that box: "Lowers all other audio volumes when Navigation prompts are
+  playing" [S]. AppSettings stores it as `volumeRatioNavi`, 0 = ticked, 2 = unticked [S], and sends a change as
+  `0x0114 09 <value>` (`0x12` = the parking view's box, `0x11` = the map volume setting) [S]. Every log up to 2026-12-03
+  (38 of 38 starts) has 2 [M]; the value during the §8 measurements was not logged. At start the value is loaded but no
+  `0x0114 09` frame was seen, only `11 00` [M].
+
 ## 9. Still open (car only)
+
+**Does FM get lowered instead of cut with `Navigation Volume Priority` ticked?** Try the map's voice (`0x00`) and CarPlay's
+directions (`0x2A`): the box may count for `0x00` only.
+
 
 The microphone while the USB port is in device mode (same chip).
