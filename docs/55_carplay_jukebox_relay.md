@@ -122,4 +122,9 @@ car) and `shihabal3amri/DiPlay` (AAC stereo working in a car). **[P]** = theirs,
 * No open APAC decoder was found (ffmpeg's `apac` is another codec); the Audi project's comes from a licensed Pioneer library
   and is, in its own words, not publishable.
 
-Next, if wanted: a probe that offers `[39, 23]`, then `[65, 23]`, and logs which format the phone's SETUP picks.
+**The car's side of it works** (measured on the car, 2026-12-23, from files, without a phone): the amplifier decodes AC-3 5.1 and DTS 5.1,
+packed as IEC 61937 at 48 kHz, from `hw:0,1` on source `0x61`, with or without the S/PDIF "not audio" flag. The unit's own GStreamer
+turns AAC 5.1 into AC-3 (`faad`, `ffenc_ac3`; name every channel's position in the caps, or the speakers are mixed up) for about 24 %
+of one Atom core, and that plays right too. So format 39 would need no new decoder; 65 would.
+
+Next: a probe that offers `[39, 23]`, then `[65, 23]`, and logs which format the phone picks. Built, not yet run with a phone.
