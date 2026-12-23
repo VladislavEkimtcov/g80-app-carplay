@@ -1,0 +1,89 @@
+# 55. CarPlay sound as the car's Jukebox source, and the CarPlay tile
+
+Status (CarPlay 1.6.1): the relay and the tile are built, **off by default, proven in the emulator, not yet on a car**.
+Measurements behind it: [54](54_carplay_audio_mic_probe_card.md). How it is built: `specs/80_carplay.md` sections 11 (relay)
+and 13 (tile). **[M]** measured, **[S]** read in factory source or symbols, **[R]** from a working open receiver (`carplayd`),
+**[I]** inferred.
+
+## 1. The steps
+
+1. **Music as the Jukebox source, with the Maps voice mixed in** (built). Source `0x61`, `hw:0,1`, 48 kHz stereo. While the
+   phone's music plays, its Maps voice is mixed into the same stream in software and the music is lowered under it. No
+   mixed channel is opened, so nothing is cut. With it goes the `Title · Artist` line on the cluster.
+2. **Maps voice over the radio**: channel `0x2A` and `plughw:0,0`, with its own switch. Not started.
+3. ~~The factory map's own channel, if it only lowers the radio.~~ Dropped: the map's channel is `0x00` [M], and it cuts
+   the radio out like `0x2A` and `0x01` do ([54](54_carplay_audio_mic_probe_card.md) §8), so it gains nothing.
+
+Phone calls stay on the factory's Bluetooth.
+
+## 2. What the phone sends
+
+| Fact | Source |
+| :-- | :-- |
+| Spoken directions: stream type 101, `audioType default`, PCM 48 kHz stereo, 1452-byte packets | [M] |
+| Siri: stream type 100, `speechRecognition`, 16 kHz mono, `input: True` (it wants a microphone) | [M] |
+| `duckAudio` `{durationMs: 500, volume: -13.98}` before a prompt, `unduckAudio` after: when and by how many dB to lower the music | [M] |
+| Music: stream type 100, `audioType media`, PCM 48 kHz stereo over a cable; closed while Siri or a call uses type 100 | [R]; not seen by us yet |
+| Samples are big-endian over a cable | [R]; the receiver also checks it itself |
+| Song: `0x5000` with a list of wanted fields (an empty request is ignored); reply `0x5001`: group 0 = item (1 title, 4 duration ms, 6 album, 12 artist), group 1 = playback (0 status, 1 elapsed ms, 7 app) | [R] |
+
+## 3. Rules for the source switch
+
+* The car's own source is read from the MICOM lines of `/log_data/log/log.log`. **No known source, no switch.** Gap: once the
+  log has rotated past the last `0x0110` line the source is unknown, even with the radio playing. The `0x0212` reply may
+  close it ([54](54_carplay_audio_mic_probe_card.md) §3, [I]).
+* A disc (`0x20` to `0x23`) is never switched away from.
+* The factory repeats its own source when its voice recognition or Siri closes. That is not the driver choosing: take the sound
+  back. A **different** source is the driver choosing: let go, and pause the phone.
+* The program that switched also switches back, also when CarPlay crashes (its input closes).
+* Nothing on the car is written; everything ends with the session.
+
+In the emulator, with the real UISM and MICOM manager and a pretend phone sending encrypted sound:
+
+| Checked | Result |
+| :-- | :-- |
+| Music starts | source `0x61`, then sound |
+| Silence | back to the car's source |
+| RADIO pressed while CarPlay plays | let go within 0.1 s, Pause sent to the phone, nothing given back |
+| Receiver killed | text cleared, source given back by the helper, no process left |
+| A 43-character song | one window a second to the cluster's text line, cleared at the end |
+
+**Trap:** the unit's ALSA library writes debug lines to `aplay`'s stderr, 24 KB a second. In a file in `/tmp` that filled the
+20 MB RAM disk in about 14 minutes (1.4.x; fixed in 1.5.0). Send it to `/dev/null`.
+
+`0x61` held 92 s on a car without being taken back [M].
+
+**Only a car can show:** whether the iPhone opens a `media` stream, and how the cluster shows the line.
+
+## 4. The tile in Home > Media
+
+The factory menu has a Jukebox tile, hidden while no music is stored on the unit. Read at run time by `AppHomeMenu` [S]:
+
+| Part | Where |
+| :-- | :-- |
+| Label | `STR_HOME_AUDIO_JUKEBOX` in `DHAVN_AppHomeScreen_{en,es-na,fr-na}.qm` |
+| Icon | `/app/share/images/AppHome/2dep/icon_2dep_juke_audio_{n,p}.png` (109x109), `_f.png` (158x158) |
+| Shown or not | event `EVT_MEDIA_ENABLED` (900); the Jukebox flag is byte 28. The handler does not look at who sent it |
+| Tap | `EVT_KEY_SOFT_AVP` (190), source 3, command 70, to UISM |
+
+Found in the emulator [M]:
+
+* **It comes and goes at our command, also while the menu is open**, with one D-Bus call: `ReceiveEvent((900, 1, 3, -1,
+  payload), 5)` to `com.lge.car.afw.app3`, path `/event`. The last number must be **5**; 0 and 1 are taken without an error and
+  ignored.
+* **Copy the car's own last message and change only byte 28.** The payload is 60 bytes, not the 56 of the debug source; a
+  message of zeros removes the "Sounds of Nature" tile. UISM sends its own from time to time, which hides ours: send it again.
+  The menu also logs every field, enough to rebuild the message.
+* **A tap is ours to use.** With no stored music UISM does nothing with it, so a listener can open CarPlay.
+* **Trap:** when the tile appears while the menu is on screen, the menu sends the same 190 by itself within 0.6 s (the
+  factory's autoplay). Ignore it for a second after showing.
+* Event 8 (`EVT_LANGUAGE_CHANGED`) with the current language makes the menu read its label file again. Icons are read each time
+  the tile is drawn.
+* A passive listener that sees calls meant for others must return HANDLED, or libdbus answers them with an error.
+
+**No factory file is changed.** RAM copies are laid over the icons and, for about a second, over the label file
+(`mount --bind`), and are gone after a restart. An overlaid file cannot be replaced or removed ("Device or resource busy"),
+which would make a factory update fail; so the overlays go as soon as an updater runs, and are never made during one. 23 of
+23 emulator checks passed.
+
+The cluster draws its own Jukebox icon, so that one cannot become a CarPlay icon [I].
