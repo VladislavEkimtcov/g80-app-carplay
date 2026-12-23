@@ -84,6 +84,21 @@ Its mute is separate from its volume, and easy to miss [S]:
   settings, which is about the steering wheel's MUTE key.
 * It is cleared by the voice row of the pop-up behind the `NAVI` speaker icon, by the voice command `Turn Guidance On`, or
   by resetting the navigation settings.
+* **The button is a silver head in profile, looking right**: with sound waves = the voice speaks, crossed out in red = muted.
+  The bell beside it is the sound effects' own [S]. The pictures are `icon_volume_n` / `_s` and `icon_mute_n` / `_s` (bell:
+  `icon_volume02_*`, `icon_mute02_*`) in `eXUI8.exats` inside the map card's `DH_20NA.expkg`: a list of names with x, y,
+  width, height, then one zlib-packed 2048 x 2048 RGBA sheet.
+* **AppNavi logs the state** at its start and at every press [S]: `Profiles SetAppliance No TemporyMutestate
+  m_Config.Navi.mute_guidance [1] [0] !!`. First number the voice, second the sound effects, 1 = muted. CarPlay follows
+  the first one (spec 80 §11.6).
+* **It is saved** in `/navi_data/UserData/NA/ConfigSetting.dat` (1497 bytes; right after a start only
+  `ConfigSetting_CRC.dat` is there): byte `0x79` the voice, `0x8d` the sound effects, a checksum in the last two
+  (emulator, the car's own AppNavi).
+* **By D-Bus:** AppVR's `Turn Guidance On` / `Off` is the signal `com.MnSOFT.NaviVRComm.FROM_VR_TO_NAVI` with the bytes
+  `03 01` / `03 00` on the session bus. AppNavi changes both mutes, logs and saves at once (emulator). CarPlay does not
+  send it.
+* The map screen itself does not open in the emulator ([43](43_carplay_hud_relay.md) §4.1), so the button was not pressed
+  there: its code runs the same routine that logs [S].
 * **`Mute Navigation Guidance`** is a fixed 10 s: UISM starts a single timer (`TimerManager::TimeoutNaviTTSMute`, 10 000 ms, in the
   code, no setting for it) when MUTE is pressed while guidance speaks, and the setting's own text says "will mute guidance for
   10 seconds". CarPlay's own switch on the same button: spec 80 §11.6.

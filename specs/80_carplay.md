@@ -467,7 +467,8 @@ channel is opened for it, `0x0112 2A`, and the words go to `plughw:0,0`, where t
 
 * **Order:** the first loud sample → `2A 01` → 0.2 s → the words from their beginning (nothing is lost: cpaudio keeps 3 s) →
   0.7 s of quiet → the player plays out → `2A 00`. Renewed every 5 s, closed by `cp_snd.py` alone after 15 s.
-* **What one hears:** FM is silent while the channel is open (measured on a car, docs/54 §8); it is not lowered.
+* **What one hears:** FM went silent under our beeps, but kept playing under the car's own guidance voice (car, docs/54 §8);
+  why is open.
 * **One voice at a time.** While the car's own map, voice command, phone or Siri is open, ours waits (its newest 3 s are kept);
   if one of them starts during ours, ours ends: it needs the same device. During CarPlay's own calls and Siri a direction is not heard.
 * **Over CarPlay's own music** no channel is needed: mixed in software as before. Music that starts in the middle of a
@@ -483,9 +484,14 @@ channel is opened for it, `0x0112 2A`, and the words go to `plughw:0,0`, where t
 | pressed at any other time, or during a call or voice command | the car's own mute, as ever |
 
 Two notes tell which: down = off, up = on. Off means both: CarPlay's directions are not played and do not lower the music,
-and the car's own map voice is closed as it opens (`0x0112 00 00`, "hush"; its first 0.2 s or so may be heard). A new
-session starts with directions on. The factory's own setting `Mute Navigation Guidance` does it for 10 s: a fixed timer in
+and the car's own map voice is closed as it opens (`0x0112 00 00`, "hush"; its first 0.2 s or so may be heard). The factory's own setting `Mute Navigation Guidance` does it for 10 s: a fixed timer in
 UISM (docs/54 §6). Nothing in UISM is changed; with its setting on, UISM no longer sees the presses that are ours.
+
+**The voice button on the car's map** (after 1.7.0): the talking head in the pop-up behind the map's `NAVI` speaker icon.
+Crossed out = CarPlay's directions are off, too; talking = on. Every press comes from AppNavi's own log line, the state at
+the start of a session from its newest line, else from the settings file it saves (docs/54 §6); both are only read,
+nothing of the car is changed. It does the same as MUTE on the wheel, without the notes, and the last action counts.
+Neither known: directions are on. The voice commands `Turn Guidance On` / `Off` count as the button.
 
 Known gaps: with MUSIC switched on during a session, sound starts with the phone's next stream and the song appears
 from the next session on (the phone is asked for it when it connects). RADIO
@@ -493,8 +499,8 @@ pressed while the car's own source is already FM steps to the next band and is s
 
 Tests: `test_cp_music.py` (the relay against a scripted car, `cp_snd.py`'s allow-list, `cpaudio` with real encrypted
 packets into a real-time stand-in for `aplay`: level, byte order, ducking, losses, a direction by itself, the notes; SETUP
-on the real receiver). `audio_emulator_e2e.sh` (23 checks: directions, MUTE, SEEK, the car's map voice, a call, music, with
-the real Xorg, UISM, MICOM manager and ALSA). `cp_snd.py` can open `0x01` and `0x2A`, close `0x00`, and nothing else.
+on the real receiver). `audio_emulator_e2e.sh` (28 checks: directions, MUTE, SEEK, the car's map voice and its button, a call, music, with
+the real Xorg, UISM, MICOM manager and ALSA, and with the map card in the slot the real AppNavi). `cp_snd.py` can open `0x01` and `0x2A`, close `0x00`, and nothing else.
 
 1.5.0: the unit's ALSA library writes 24 KB of debug lines a second to `aplay`'s stderr, which went into a file in
 `/tmp` (20 MB of RAM): full after about 14 minutes. `lib/cperr.h` now passes on only the real messages, 40 at most.

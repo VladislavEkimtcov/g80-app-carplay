@@ -107,12 +107,29 @@ class World(object):
 def map_voice(on):
     """The car's own map voice opens or closes its channel, sent as the car sends it (meego, session bus)."""
     code = "import sys; sys.path.insert(0, '%s'); import cp_snd as S; S.CHANNEL['map'] = 0; S.dbus_caller()(('map', %d))" % (HERE, on)
+    meego(code)
+
+
+def meego(code):
+    """Run a line of Python as the car's user, on its session bus."""
     cmd = M.snd_command()[0]
     env = cmd[-1].split(' exec ')[0]
-    f = os.path.join(HERE, 'map.py')
+    f = os.path.join(HERE, 'meego.py')
     open(f, 'w').write(code)
     os.chmod(f, 0o644)
     subprocess.call(cmd[:-1] + ['%s exec %s %s' % (env, sys.executable, f)])
+
+
+def face(crossed):
+    """The voice of the car's map off or on. With its map card in: the real AppNavi, asked as the voice command "Turn
+    guidance off" asks it (voice and bell together). Without: the line that it logs."""
+    if subprocess.call('pidof AppNavi >/dev/null', shell=True) == 0:
+        out('     the real AppNavi')
+        meego("import subprocess; subprocess.call(['dbus-send', '--session', '--type=signal', '/', "
+              "'com.MnSOFT.NaviVRComm.FROM_VR_TO_NAVI', 'array:byte:0x03,0x0%d'])" % (not crossed))
+        return
+    subprocess.call(['logger', '-t', 'AppNavi[1]', '-p', 'local0.info', 'High      :: Profiles SetAppliance No '
+                     'TemporyMutestate m_Config.Navi.mute_guidance [%d] [0] !!' % crossed])
 
 
 def has(lines, what):
@@ -162,6 +179,19 @@ def main():
     w.direction()
     got = t.new(1.5)
     check(got == [SAY, SAY_END], 'and so do ours: %r' % got)
+
+    face(1)                                          # the voice button on the car's map, through the real syslog
+    check(until(lambda: w.m.vmute, 5), 'crossed out on the map: ours are off, too')
+    check(M.saved_face() in (1, None), 'and saved')
+    t.new(0)
+    w.direction()
+    got = t.new(1.5)
+    check(got == [], 'not heard: %r' % got)
+    face(0)
+    check(until(lambda: not w.m.vmute, 5), 'pressed again: on')
+    w.direction()
+    got = t.new(1.5)
+    check(got == [SAY, SAY_END], 'and heard: %r' % got)
 
     # a call
     ph = T.Phone(w.nat, G.KO, G.KI)
