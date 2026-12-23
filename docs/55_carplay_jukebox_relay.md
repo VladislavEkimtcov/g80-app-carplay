@@ -1,6 +1,8 @@
 # 55. CarPlay sound as the car's Jukebox source, and the CarPlay tile
 
-Status (CarPlay 1.7.0): the relay, directions over the radio and the tile are built, **off by default, proven in the emulator, not yet on a car**.
+Status (CarPlay 1.7.0): the relay, directions over the radio and the tile are built, off by default. **First drive
+2026-12-23 (1.7.1):** the tile shows and opens CarPlay; SiriusXM stays silent after a direction, a news readout or Siri
+([54](54_carplay_audio_mic_probe_card.md) §10; not fixed yet).
 Measurements behind it: [54](54_carplay_audio_mic_probe_card.md). How it is built: `specs/80_carplay.md` sections 11 (relay)
 and 13 (tile). **[M]** measured, **[S]** read in factory source or symbols, **[R]** from a working open receiver (`carplayd`),
 **[I]** inferred.
@@ -13,8 +15,8 @@ and 13 (tile). **[M]** measured, **[S]** read in factory source or symbols, **[R
 2. **Maps voice over the radio** (built, 1.7.0): channel `0x2A` and `plughw:0,0`, with its own switch, `Directions over radio`.
    The radio was silent, not lowered, while a direction is spoken; not yet tried with the car's `Navigation Volume
    Priority` ticked ([54](54_carplay_audio_mic_probe_card.md) §8, §9).
-3. The factory map's own channel, `0x00` [M]: open again. Our beep on it cut the radio out like `0x2A` and `0x01`, but
-   the radio kept playing under the car's own voice on it. Find out why first ([54](54_carplay_audio_mic_probe_card.md) §8, §9).
+3. The factory map's own channel, `0x00`: **the next step** for 2. MICOM lowers the source and brings it back by itself
+   there, and only there ([54](54_carplay_audio_mic_probe_card.md) §10). To be proven with our own sound.
 
 MUTE on the wheel switches both voices, CarPlay's and the car map's, off and on. Each has its own switch, too: `CarPlay
 directions` in CarPlay's menu, and the voice button in the car map's volume pop-up (spec §11.6).

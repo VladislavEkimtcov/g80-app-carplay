@@ -289,7 +289,8 @@ CONFIG = {
     'HUD': (1, 'int', 0, 1),                # 1 = CarPlay turn arrows to the HUD / cluster over can0 (docs/43 4.1i)
     'HUD_METRIC': (0, 'int', 0, 1),         # HUD distances: 1 = m/km, 0 = ft/mi (as the car's own setting)
     # CarPlay music through the car's speakers as its Jukebox source, the song on the cluster (section 11).
-    # One switch for both (owner, 2026-12-22). Off until the car has proven it
+    # One switch for both (owner, 2026-12-22), and since 2026-12-23 for the CarPlay tile in the car's Home > Media,
+    # which the service shows while the iPhone is there in place of the empty Jukebox's (section 13)
     'MUSIC': (0, 'int', 0, 1),
     'MUSIC_DEV': ('hw:0,1', 'enum', ('hw:0,1', 'plughw:0,1'), None),
     'MUSIC_HOLD': (15, 'int', 2, 600),      # s of silence before the car's own source comes back
@@ -327,10 +328,9 @@ CONFIG = {
     # out of sight in the rear-display half (y = 720) at boot so CarPlay starts faster
     'CARPLAY_ON_PLUG': (1, 'int', 0, 1),    # on by default since 1.3.0 (owner 2026-12-21)
     'WARM_AT_BOOT': (1, 'int', 0, 1),
-    # read by the CarPlay service: a CarPlay tile in the car's Home > Media while the iPhone is there, in place of
-    # the empty Jukebox's (section 13). Nothing of the car is written. Off until the car has proven it
-    'JUKEBOX_TILE': (0, 'int', 0, 1),
 }
+# settings that are gone: an old config.txt on a card may still have them. JUKEBOX_TILE: part of MUSIC since 1.8.0
+OLD_KEYS = ('JUKEBOX_TILE',)
 _KEY_RE = re.compile(r'^[A-Z][A-Z0-9_]*$')
 
 # MENU button toggle items (app.json "menu_items", launcher 1.7.0): (menu_id, config_key, label_prefix).
@@ -342,11 +342,30 @@ MENU_TOGGLES = (
     ('navi', 'NAVI', 'Directions over radio'),
     ('siri', 'SIRI', 'Siri on voice button'),
     ('voice', 'NAVI_VOICE', 'CarPlay directions'),
-    ('jukebox', 'JUKEBOX_TILE', 'Replace jukebox icon'),
     ('warm-boot', 'WARM_AT_BOOT', 'Prewarm at boot'),
 )
 TOGGLE_KEYS = tuple([t[1] for t in MENU_TOGGLES])
 TOGGLE_BY_ID = dict([(t[0], t) for t in MENU_TOGGLES])
+
+# Switches that a running CarPlay session takes up only in part (owner, 2026-12-23: say so when one is changed):
+# (key, new value) -> what is missing until the iPhone connects again
+NOT_AT_ONCE = {
+    ('MUSIC', 1): 'the song on the cluster is asked for when the phone connects; sound already open stays silent',
+    ('NAVI', 1): 'a stream the phone has open already stays silent',
+    ('SIRI', 1): 'the session was set up without it',
+    ('RIDE_OUT', 0): 'the receiver that runs was started with the guard',
+    ('RIDE_OUT', 1): 'the receiver that runs was started without the guard',
+}
+SERVICE_KEYS = ('CARPLAY_ON_PLUG', 'WARM_AT_BOOT', 'MUSIC')     # all off = the boot service ends, until the next start
+RESTART_NOTICE = 'Restart the car to apply this change fully.'
+
+
+def menu_notice(key, cfg):
+    """The pop-up after key was switched (cfg = the settings now), or None. Launcher 1.10.0's "notice"; an older one
+    ignores the line."""
+    if (key, cfg[key]) in NOT_AT_ONCE or key in SERVICE_KEYS and [k for k in SERVICE_KEYS if cfg[k] == 1] == [key]:
+        return RESTART_NOTICE
+    return None
 
 
 def menu_toggle_label(menu_id, val):
@@ -388,6 +407,8 @@ def parse_config(text, cfg=None, notes=None):
         if not line or '=' not in line:
             continue
         k, v = [x.strip() for x in line.split('=', 1)]
+        if k in OLD_KEYS:
+            continue
         if not _KEY_RE.match(k) or k not in CONFIG:
             notes.append('config: unknown key %r ignored' % k)
             continue

@@ -18,7 +18,7 @@ and acts on three of them:
   starts (or reverse camera AppCamera appears, or WARM_AT_BOOT is turned off). The clip is copied into RAM
   (/tmp/g80carplay_warm) so pulling the card never holds an open handle on it.
 
-* JUKEBOX_TILE=1: a CarPlay tile in the car's Home > Media while the iPhone is there (cp_tile.py, which this
+* MUSIC=1 (the audio relay): a CarPlay tile in the car's Home > Media while the iPhone is there (cp_tile.py, which this
   service starts from a copy in RAM, tells when to show it, and cleans up after; spec 80 section 13). A tap on
   it = "open".
 
@@ -849,7 +849,7 @@ class Service(object):
         notes = []
         new_cfg = load_config(self.app_dir, self.data_dir, notes)
         old_plug, old_warm = self.cfg['CARPLAY_ON_PLUG'], self.cfg['WARM_AT_BOOT']
-        old_tile = self.cfg['JUKEBOX_TILE']
+        old_tile = self.cfg['MUSIC']
         self.cfg = new_cfg
         for n in notes:
             self.log.add(n)
@@ -858,8 +858,8 @@ class Service(object):
                 new_cfg['CARPLAY_ON_PLUG'], new_cfg['WARM_AT_BOOT']))
             if new_cfg['WARM_AT_BOOT'] == 1 and old_warm == 0:
                 self.warmer.reset()
-        if new_cfg['JUKEBOX_TILE'] != old_tile:
-            self.log.add('config reloaded: JUKEBOX_TILE=%d' % new_cfg['JUKEBOX_TILE'])
+        if new_cfg['MUSIC'] != old_tile:
+            self.log.add('config reloaded: MUSIC=%d' % new_cfg['MUSIC'])
 
     def on_other(self, line):
         if line == 'quit':
@@ -905,10 +905,10 @@ class Service(object):
 
     def run(self):
         on_plug, warm = self.cfg['CARPLAY_ON_PLUG'] == 1, self.cfg['WARM_AT_BOOT'] == 1
-        if not on_plug and not warm and not self.cfg['JUKEBOX_TILE']:
+        if not on_plug and not warm and not self.cfg['MUSIC']:
             return 0                       # nothing to do: no line, no write; exit 0 = not restarted
-        self.log.add('service start %d: CARPLAY_ON_PLUG=%d WARM_AT_BOOT=%d JUKEBOX_TILE=%d' % (
-            self.run_no, on_plug, warm, self.cfg['JUKEBOX_TILE']))
+        self.log.add('service start %d: CARPLAY_ON_PLUG=%d WARM_AT_BOOT=%d MUSIC=%d' % (
+            self.run_no, on_plug, warm, self.cfg['MUSIC']))
         for n in self.notes:
             self.log.add(n)
         if on_plug:
@@ -920,11 +920,11 @@ class Service(object):
             now = time.time()
             self.maybe_reload_config()
             on_plug, warm = self.cfg['CARPLAY_ON_PLUG'] == 1, self.cfg['WARM_AT_BOOT'] == 1
-            tile = self.cfg['JUKEBOX_TILE'] == 1
+            tile = self.cfg['MUSIC'] == 1
             if not on_plug and not warm and not tile:
                 self.warmer.stop('disabled')
                 self.tile.stop('switched off')
-                self.log.add('CARPLAY_ON_PLUG, WARM_AT_BOOT and JUKEBOX_TILE are all 0: exiting')
+                self.log.add('CARPLAY_ON_PLUG, WARM_AT_BOOT and MUSIC are all 0: exiting')
                 self.flush(force=True)
                 return 0
             eng = engine_alive(self.engine_pid)

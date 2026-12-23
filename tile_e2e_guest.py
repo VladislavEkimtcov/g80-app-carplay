@@ -68,7 +68,7 @@ def wait(cond, secs=8.0):
 
 
 def switch(on):
-    put(DOCS + '/config.txt', 'CARPLAY_ON_PLUG=0\nWARM_AT_BOOT=0\nJUKEBOX_TILE=%d\n%s' % (on, '#' * int(time.time() % 50)))
+    put(DOCS + '/config.txt', 'CARPLAY_ON_PLUG=0\nWARM_AT_BOOT=0\nMUSIC=%d\n%s' % (on, '#' * int(time.time() % 50)))
     time.sleep(0.01)
 
 

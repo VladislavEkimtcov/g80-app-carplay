@@ -69,6 +69,10 @@ WARM_AT_BOOT=1
 # number on the instrument cluster and SEEK on the wheel = next / previous; spoken directions are mixed over it. Siri,
 # phone calls and voice apps use the car's microphone, with their echo taken out. The car's own source comes back after
 # MUSIC_HOLD seconds of silence, or at once when you pick one. Off (0) until proven on the car; not while a disc plays.
+# With it the car's own Home > Media shows a CarPlay tile while the iPhone is there; a tap opens CarPlay, makes it the
+# car's source and presses Play. It takes the place of the Jukebox, which is hidden while empty; music on the Jukebox
+# keeps the car's own tile. Nothing of the car is changed: our pictures lie over the car's from memory, never during a
+# card update, and a restart leaves nothing.
 MUSIC=0
 MUSIC_DEV=hw:0,1
 MUSIC_HOLD=15
@@ -91,9 +95,3 @@ SIRI_DUPLEX=0
 # CALL and END on the wheel for the iPhone's own calls (not in the menu: an experiment). It tells the iPhone about a
 # new ability when it connects, which may make that one connection fail; then it is not tried again (call_keys.txt).
 CALL_KEYS=0
-# a CarPlay tile in the car's own Home > Media (MENU > Replace jukebox icon) while the iPhone is there; a tap opens
-# CarPlay and, with the audio relay on, makes it the car's source and presses Play. It takes the place of the Jukebox,
-# which is hidden while empty; music on the Jukebox keeps the car's own tile. Nothing of the car is changed: our
-# pictures lie over the car's from memory, never during a card update, and a restart leaves nothing. Off (0) until
-# proven on the car.
-JUKEBOX_TILE=0

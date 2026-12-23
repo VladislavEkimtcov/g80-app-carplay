@@ -569,6 +569,9 @@ class App(object):
         if label:
             self.send('menu-label %s %s' % (mid, label))
         self.to_engine('set %s %d' % (key, new_val))
+        note = P.menu_notice(key, self.cfg)
+        if note:
+            self.send('notice %s' % note)
         self.log('menu: %s=%d (%s)' % (key, new_val, 'saved' if ok else 'not saved'))
 
     def on_key(self, name, status, n):

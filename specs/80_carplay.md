@@ -48,7 +48,7 @@ apps/carplay/lib/cpaudio.c  its mixer: decrypts the phone's audio, mixes directi
 apps/carplay/hud_profile.txt HUD frame profile (kinds, approach, units) -> data/hud_profile.txt
 apps/carplay/cp_root.sh     root helper run through the sudoers route (§4.1)
 apps/carplay/config.txt     defaults -> data/config.txt
-apps/carplay/make_icon.py   140x140 tile icon
+apps/carplay/make_icon.py   140x140 tile icon; the Home > Media tile's three pictures (§13)
 apps/carplay/build.sh       -> apps/build/carplay/ (picked up by make_cartridge.sh like every app)
 apps/carplay/test_carplay.py host tests (§8); test_cp_hud.py the relay; test_cp_service.py the service
 ```
@@ -187,7 +187,7 @@ carplay.log lines: `ride out n (<why>)`, `re-acquire n: ...`, `picture back x s 
 |---|---|---|
 | HOME, MAP, climate / app keys, volume, mode, steering wheel | evdev listen / pass-through tricks | UISM's own: Apps goes to the background, the app gets `bg` (and `N reset` releases any held knob state), the picture stops, the phone stays connected |
 | BACK (press / release) | minimize | with `JOG=knob` (default), while the picture is up (state `live`): `back-handled` and CarPlay **`AC Back`** (`N back 1`/`0` on knob HID uuid `3`); on the plug-in / connecting / ended / error screens BACK parks (the phone has nothing to go back in; the release is still forwarded so no AC Back stays held). With `JOG=none` or `swipe`: `back-handled` and `park` (fallback). A held BACK does nothing more (the `long` status never came from UISM on the car; removed 2026-12-12) |
-| MENU | swallowed | the launcher's app menu (spec 30 §5.2, launcher 1.7.0 `menu_items`; CarPlay never sees the key): **Back to CarPlay** / **Minimize** (= park) / **Clear navi arrow** (`menu hud-clear` → engine `hud-clear` → receiver key line `H clear`, docs/43 §4.1k; then back to CarPlay) / **Bad cable guard: On/Off** (`menu ride-out`, toggles `RIDE_OUT`, stays in menu) / **Auto-start on plug: On/Off** (`menu on-plug`, toggles `CARPLAY_ON_PLUG`, stays in menu) / **Enable audio relay: On/Off** (`menu music`, toggles `MUSIC`: sound and song, §11, stays in menu) / **Siri on voice button: On/Off** (`menu siri`, `SIRI`, §12) / **CarPlay directions: On/Off** (`menu voice`, `NAVI_VOICE`, §11.6) / **Replace jukebox icon: On/Off** (`menu jukebox`, `JUKEBOX_TILE`, §13) / **Prewarm at boot: On/Off** (`menu warm-boot`, toggles `WARM_AT_BOOT`, stays in menu; in `menu_more`: shown by launcher 1.9.0 and later, whose menu scrolls) / **Stop CarPlay** (the launcher's `quit`: session torn down, app exits). Toggles write `Documents/carplay/config.txt` atomically and push live `menu-label` updates plus `set <KEY> <0|1>` to the engine; `"menu_item"` stays in `app.json` for older launchers |
+| MENU | swallowed | the launcher's app menu (spec 30 §5.2, launcher 1.7.0 `menu_items`; CarPlay never sees the key): **Back to CarPlay** / **Minimize** (= park) / **Clear navi arrow** (`menu hud-clear` → engine `hud-clear` → receiver key line `H clear`, docs/43 §4.1k; then back to CarPlay) / **Bad cable guard: On/Off** (`menu ride-out`, toggles `RIDE_OUT`, stays in menu) / **Auto-start on plug: On/Off** (`menu on-plug`, toggles `CARPLAY_ON_PLUG`, stays in menu) / **Enable audio relay: On/Off** (`menu music`, toggles `MUSIC`: sound, song and the tile in Home > Media, §11, §13, stays in menu) / **Siri on voice button: On/Off** (`menu siri`, `SIRI`, §12) / **CarPlay directions: On/Off** (`menu voice`, `NAVI_VOICE`, §11.6) / **Prewarm at boot: On/Off** (`menu warm-boot`, toggles `WARM_AT_BOOT`, stays in menu; in `menu_more`: shown by launcher 1.9.0 and later, whose menu scrolls) / **Stop CarPlay** (the launcher's `quit`: session torn down, app exits). Toggles write `Documents/carplay/config.txt` atomically and push live `menu-label` updates plus `set <KEY> <0|1>` to the engine; a change that the running session takes up only in part (`cp_proto.menu_notice`: relay, directions or Siri switched on, the cable guard either way, or the first of the boot service's settings) also sends `notice Restart the car to apply this change fully.` (launcher 1.10.0 shows it as a pop-up); `"menu_item"` stays in `app.json` for older launchers |
 | jog / tune spin | grabbed while the picture shows | to the phone (`J n`; `JOG=knob` sends wheel delta + rest on uuid `3`, `JOG=swipe` sends a swipe, `JOG=none` counts only) |
 | SEEK +/- | media keys | `K next/prev` (UISM did not deliver them to app 25 in M0; kept for when it does) |
 | push / tunepush, tilts (incl. diagonals) | swallowed | with `JOG=knob` (default): `push`/`tunepush` → knob Select (`N select 1`/`0`), tilts → 4-way nudge (`T x y`, `±127` for 80 ms then rest, matching Durak's diagonal mapping). With `JOG=none`/`swipe`: swallowed |
@@ -241,7 +241,7 @@ RIDE_OUT, RIDE_OUT_SECS (the bad cable guard, §4.5; default on, 20 s),
 MUSIC, MUSIC_DEV, MUSIC_HOLD (§11; MUSIC default off), NAVI (§11.6; default off), NAVI_VOICE (§11.6; default on),
 SIRI, SIRI_HOLD_MS, SIRI_DUPLEX (§12; SIRI default off), CALL_KEYS (§12.4; default off, not in the menu),
 CARPLAY_ON_PLUG, WARM_AT_BOOT (read by the service, §10; both default on since 1.3.0),
-JUKEBOX_TILE (read by the service, §13; default off),
+(JUKEBOX_TILE is gone: the tile goes with MUSIC, §13; an old card's line is passed over),
 HUD_METRIC (HUD=1: the receiver subscribes to the phone's route guidance and relays the turn arrow to the
 HUD/cluster over can0, docs/43; default 1 since 2026-12-11, the car's HUD drew the relay's frames, docs/43 §4.1i; `data/hud_profile.txt`, a
 `Documents/carplay/hud_profile.txt` copy wins).
@@ -598,11 +598,12 @@ Tests: `test_cp_siri.py` (the controller against a scripted car and phone, the b
 with a phone that decrypts, a simulated cabin, the receiver, the fuse); `siri_emulator_e2e.sh` (the real UISM and Xorg: held,
 pressed, killed in the middle of a hold) and `audio_emulator_e2e.sh` (§11).
 
-## 13. The CarPlay tile in Home > Media (1.6.0, 2026-12-22; host-tested and run in the emulator with the real menu, UISM and mount, not yet on the car)
+## 13. The CarPlay tile in Home > Media (1.6.0, 2026-12-22; host-tested and run in the emulator with the real menu, UISM and mount, on the car 2026-12-23: shown, and a tap opened CarPlay)
 
-**Off by default** (`JUKEBOX_TILE=0`; MENU → `Replace jukebox icon`) until the car has proven it. While an iPhone is on
-the console port or CarPlay runs, and 15 s longer, the Jukebox's place in the car's Media menu shows a CarPlay tile (our
-own line art). A tap opens CarPlay. `cp_service.py` starts `cp_tile.py` from a copy in RAM and tells it when to show.
+**Part of the audio relay** (`MUSIC`; MENU → `Enable audio relay`; owner, 2026-12-23). It had its own switch until then. While an iPhone is on
+the console port or CarPlay runs, and 15 s longer, the Jukebox's place in the car's Media menu shows a CarPlay tile (drawn
+by `make_icon.py`: a solid block with a ring and a play mark, silver, or blue and glowing when focused, turned and lit as
+the car's own objects there). A tap opens CarPlay. `cp_service.py` starts `cp_tile.py` from a copy in RAM and tells it when to show.
 
 * **No file of the car is written.** Copies in RAM are laid over the car's files with `mount --bind`; the factory
   sudoers let `meego` run `/bin/mount` and `/bin/umount`. A restart leaves nothing. Only seven files can ever be

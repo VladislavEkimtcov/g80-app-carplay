@@ -141,10 +141,25 @@ levels, `hw:0,1` and the microphone can only be learned in a car.
 
 ## 9. Still open (car only)
 
-**Why does FM keep playing under the car's guidance voice and go silent under our beeps (§8)?** Compare on the same screen,
-first with the map in front, then with the radio in front: the car's voice and a beep on `0x00`, then on `0x2A`.
+**Does our own sound on `0x00`, from a clean start, lower the source like the map's voice (§10)?** The beep on it in
+Excursion 28 came right after beeps on `0x2A` and `0x01` that had been closed without giving the source back.
 
 **What does `Navigation Volume Priority` change?** Try the same with it ticked; it may count for `0x00` only.
 
-
 The microphone while the USB port is in device mode (same chip).
+
+## 10. Who gives the source back
+
+**MICOM does not bring the source back by itself after most mixed channels; UISM asks for it.** [S]: UISM's
+`MixedAudioPathChange` (`UIStateManagerDaemon`, 0x812c564, firmware 9.2 USA) notes on the close of any channel except
+`0x00` (map) and `0x70` that the source has to be sent again. [M]: in all 9 closes in the car logs it then sent
+`0x0110 <the source that was on> 00`, 1 to 24 ms after `0x0112 <channel> 00`: after `0x01`, `0x02`, `0x06`, `0x08` and
+`0x2A`, never after the map's `0x00`.
+
+* For the map's `0x00` MICOM lowers the source and raises it again itself: that is why FM went on under the car's voice (§8).
+* **CarPlay up to 1.7.1 closes `0x01` (Siri) and `0x2A` (directions) without that second line.** FM came back anyway [M].
+  SiriusXM did not (2026-12-23) [O]: silent after CarPlay's Siri, a news readout and each direction, until the voice button was
+  pressed and cancelled. That press makes UISM close `0x01` its own way, second line included.
+* So: after closing a mixed channel other than `0x00` or `0x70`, send `0x0110 <what is on now> 00`. "What is on now" can be
+  `0x61`, when an app plays through the Jukebox source: resending the car's own source then would end its music.
+* A prompt over the car's source belongs on `0x00`. Not yet proven with our own sound (§9).

@@ -336,15 +336,23 @@ def test_port_pure():
     check(P.menu_toggle_label('ride-out', True) == 'Bad cable guard: On', 'menu_toggle_label on')
     check(P.menu_toggle_label('ride-out', False) == 'Bad cable guard: Off', 'menu_toggle_label off')
     check(P.menu_toggle_label('nope', True) is None, 'menu_toggle_label: unknown id')
-    check(P.menu_toggle_label('jukebox', True) == 'Replace jukebox icon: On' and P.CONFIG['JUKEBOX_TILE'][0] == 0,
-          'Replace jukebox icon: a switch, off until the car has proven it')
+    old = []
+    check(P.menu_toggle_label('jukebox', True) is None and 'JUKEBOX_TILE' not in P.parse_config('JUKEBOX_TILE=1\n', notes=old)
+          and old == [], 'the tile goes with the audio relay; an old card\'s JUKEBOX_TILE is passed over in silence')
+    def note(key, **kw):
+        return P.menu_notice(key, dict(P.parse_config(''), **kw))
+    check(note('MUSIC', MUSIC=1) and note('SIRI', SIRI=1) and note('RIDE_OUT') and note('MUSIC') is None
+          and note('NAVI_VOICE') is None and note('WARM_AT_BOOT') is None and note('CARPLAY_ON_PLUG', CARPLAY_ON_PLUG=0) is None
+          and note('CARPLAY_ON_PLUG', WARM_AT_BOOT=0)          # the only one on: the boot service had ended
+          and len(P.RESTART_NOTICE) <= 60 and set([k for k, _ in P.NOT_AT_ONCE]) <= set(P.TOGGLE_KEYS),
+          'the restart pop-up: only for what a running session does not take up at once')
     upd = P.update_config_text('# keep\nRIDE_OUT=1 # note\nFOO=bar\n', {'RIDE_OUT': 0, 'WARM_AT_BOOT': 1})
     check('# keep\n' in upd and 'RIDE_OUT=0 # note' in upd and 'FOO=bar\n' in upd and 'WARM_AT_BOOT=1\n' in upd,
           'update_config_text keeps comments and appends missing keys: %r' % (upd,))
     check(aj.get('menu_item') == {'id': 'hud-clear', 'label': 'Clear navi arrow'},
           'app.json: MENU item Clear navi arrow (launcher 1.5.0)')
     check([it['id'] for it in aj['menu_items']] == ['hud-clear', 'ride-out', 'on-plug', 'music', 'navi', 'siri']
-          and [it['id'] for it in aj['menu_more']] == ['voice', 'jukebox', 'warm-boot'],
+          and [it['id'] for it in aj['menu_more']] == ['voice', 'warm-boot'],
           'app.json: 6 menu_items (launchers before 1.9.0 drop an app with more), the rest in menu_more')
     check([it['label'] for it in aj['menu_items'][1:] + aj['menu_more']]
           == [P.menu_toggle_label(m, P.CONFIG[k][0] == 1) for m, k, _ in P.MENU_TOGGLES],
@@ -1277,9 +1285,9 @@ def test_adapter():
         check(lines('ready', 3), 'adapter: ready right after hello')
         check(lines('menu-label ride-out Bad cable guard: On', 2), 'adapter: sends initial ride-out label')
         check(lines('menu-label on-plug Auto-start on plug: On', 2), 'adapter: sends initial on-plug label (on by default)')
+        check(lines('menu-label music Enable audio relay: Off', 2), 'adapter: sends the audio relay label (off by default)')
         check(lines('menu-label navi Directions over radio: Off', 2), 'adapter: sends the directions label (off by default)')
         check(lines('menu-label voice CarPlay directions: On', 2), 'adapter: sends the label of CarPlay\'s directions (on by default)')
-        check(lines('menu-label jukebox Replace jukebox icon: Off', 2), 'adapter: sends the jukebox label (off by default)')
         check(lines('menu-label warm-boot Prewarm at boot: On', 2), 'adapter: sends initial warm-boot label (on by default)')
         check(lines('title Plug in iPhone'), 'adapter: tile says Plug in iPhone')
         say('ping 5')
@@ -1323,9 +1331,11 @@ def test_adapter():
         say('menu voice')
         check(lines('menu-label voice CarPlay directions: Off', 2), 'adapter: CarPlay\'s directions toggled Off')
         check('NAVI_VOICE=0' in open(os.path.join(r.data, 'config.txt')).read(), 'adapter: NAVI_VOICE=0 saved')
-        say('menu jukebox')
-        check(lines('menu-label jukebox Replace jukebox icon: On', 2), 'adapter: jukebox toggled On')
-        check('JUKEBOX_TILE=1' in open(os.path.join(r.data, 'config.txt')).read(), 'adapter: JUKEBOX_TILE=1 saved')
+        check(not lines('notice ', 0.3), 'adapter: no restart pop-up for a switch that works at once')
+        say('menu music')
+        check(lines('menu-label music Enable audio relay: On', 2), 'adapter: audio relay toggled On')
+        check(lines('notice Restart the car to apply this change fully.', 2), 'adapter: the restart pop-up for the relay')
+        check('MUSIC=1' in open(os.path.join(r.data, 'config.txt')).read(), 'adapter: MUSIC=1 saved')
         say('menu warm-boot')
         check(lines('menu-label warm-boot Prewarm at boot: Off', 2), 'adapter: warm-boot toggled Off')
         cfg_txt = open(os.path.join(r.data, 'config.txt')).read()

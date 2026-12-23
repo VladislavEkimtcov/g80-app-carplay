@@ -1,6 +1,8 @@
 # 56. CarPlay Siri, calls and voice apps in the car
 
-Status (Siri 1.5.0, calls and echo canceller 1.7.0): **off by default, proven in the emulator, not yet on a car**. How it is built:
+Status (Siri 1.5.0, calls and echo canceller 1.7.0): off by default, proven in the emulator. **On the car 2026-12-23 (1.7.1):**
+holding the button opened Siri, and talking to it worked; SiriusXM did not come back after it
+([54](54_carplay_audio_mic_probe_card.md) §10; not fixed yet). Calls and voice apps not tried there. How it is built:
 `specs/80_carplay.md` section 12. **[M]** measured on a car or read in the factory's own code, **[R]** from another receiver's
 source (facts only, our own code), **[I]** inferred.
 
