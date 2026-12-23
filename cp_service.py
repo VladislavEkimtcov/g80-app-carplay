@@ -467,6 +467,8 @@ TILE_HIDE_S = 15.0        # the iPhone gone this long before the tile goes (it l
 TILE_STOP_S = 4.0         # cp_tile.py puts everything back in well under this
 TILE_MAX_FAILS = 3
 TILE_RETRY_S = 5.0
+TILE_PLAY_S = 40.0        # a cold start of CarPlay takes this long at worst
+PORT_KEYS = 47025         # the receiver's key socket (cp_engine.PORT_KEYS)
 
 
 class TileSupervisor(object):
@@ -834,6 +836,7 @@ class Service(object):
                                    os.environ.get('CP_TILE_CMD') or None)
         self.quitting = False
         self.retry = None                  # (time, tries left) for a transient busy
+        self.play = self.play_sock = None  # [nonce, until]: the tile was tapped
         self.updating = False
         self.power = PowerGate(self.log)
         self.primer = Primer(app_dir, self.log, self.usb_root)
@@ -875,6 +878,21 @@ class Service(object):
         if got == 'rw-ok':
             self.chan.request('ro', ('ro-ok',), REQ_TIMEOUT_S, self.on_other)
         self.log.next_flush = now + (FLUSH_GAP_S if ok else FLUSH_RETRY_S)
+
+    def tell_play(self, now):
+        """After a tap: "make CarPlay the car's source and press Play" to the receiver, again and again until it has a
+        phone (it does each tap once; without the audio relay it does nothing)."""
+        if self.play is None:
+            return
+        if now > self.play[1]:
+            self.play = None
+            return
+        try:
+            if self.play_sock is None:
+                self.play_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.play_sock.sendto(('M play %s' % self.play[0]).encode('ascii'), ('127.0.0.1', PORT_KEYS))
+        except (IOError, OSError):
+            pass
 
     def ask_open(self, why):
         got = self.chan.request('open', ('ok', 'busy', 'refused'), REQ_TIMEOUT_S, self.on_other)
@@ -923,6 +941,8 @@ class Service(object):
             if self.tile.tick(now, tile, powered and (eng or (tile and phone_on_port(self.usb_root))), updating):
                 self.retry = None
                 self.ask_open('CarPlay tile tapped')
+                self.play = [str(int(now * 10)), now + TILE_PLAY_S]
+            self.tell_play(now)
             self.primer.tick(now)
             if warm and powered and not eng and not updating and not self.primer.tried and not self.primer.running():
                 self.primer.start(now)

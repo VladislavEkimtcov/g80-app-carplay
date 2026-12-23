@@ -238,7 +238,8 @@ to `Documents/carplay/unit/` (temporary diagnostics).
 executed): PREWARM, PREWARM_SECS, PREWARM_PICS, PREWARM_SETTLE, OVERLAP, PLUG_SETTLE, DECODER, VIDEO_MAP, PHONE_H, JOG (`knob` default: 3rd HID device uuid `3` with `primaryInputDevice=1`, Multi-axis Controller descriptor from `steelbrain/carplay` MIT, `BACK` → `AC Back`, spin/push/tilts → knob; `swipe` / `none`: exact 2-device `/info` rollback, `BACK` parks), JOG_AXIS, LINK_GRACE,
 PHONE_SILENT_WARN, PHONE_SILENT_EXIT, NATIVE, NATIVE_QUEUE, NATIVE_AUD, MAX_FPS, AUTO_FG, REPORT, LOG_SECS, SIMULATE, HUD,
 RIDE_OUT, RIDE_OUT_SECS (the bad cable guard, §4.5; default on, 20 s),
-MUSIC, MUSIC_DEV, MUSIC_HOLD (§11; MUSIC default off),
+MUSIC, MUSIC_DEV, MUSIC_HOLD (§11; MUSIC default off), NAVI (§11.6; default off),
+SIRI, SIRI_HOLD_MS, SIRI_DUPLEX (§12; SIRI default off), CALL_KEYS (§12.4; default off, not in the menu),
 CARPLAY_ON_PLUG, WARM_AT_BOOT (read by the service, §10; both default on since 1.3.0),
 JUKEBOX_TILE (read by the service, §13; default off),
 HUD_METRIC (HUD=1: the receiver subscribes to the phone's route guidance and relays the turn arrow to the
@@ -413,9 +414,10 @@ The prime never switches the port and never talks to a phone. It writes nothing 
 Its status is in `stage/prime.txt`, and its result line goes to `service.log`
 (`boot prime ended (...): state=done port=ready chip_cert=... native_lib=...`).
 
-## 11. Music on the car's speakers (1.4.2, 2026-12-22; host-tested and run in the emulator against the real UISM and MICOM manager, not yet on the car)
+## 11. Music and directions on the car's speakers (1.4.2, directions and MUTE 1.7.0, 2026-12-23; host-tested and run in the emulator against the real UISM and MICOM manager, not yet on the car)
 
-**Off by default** (`MUSIC=0`; MENU → `Enable audio relay`, one switch for the sound and the song) until the car has proven it. What is known from the
+**Off by default** (`MUSIC=0`; MENU → `Enable audio relay`: music, the song on the cluster, directions over it, calls and
+voice apps, §12) until the car has proven it. `NAVI=0`, MENU → `Directions over radio`, is §11.6. What is known from the
 car: a tone on `hw:0,1` with main source `0x61` (Jukebox, S/PDIF) was heard cleanly, 2 of 2 runs (Excursion 27).
 What is not: the phone's own `media` stream (no log of ours holds one), playing for longer than 5 s, the text.
 
@@ -444,26 +446,63 @@ iPhone ── type 100 media / 101 voice, RTP over UDP ──► lib/cpaudio ─
   Within 1.5 s of a closing `0x0112`, or after a mute or a transient source, ours is taken back after 0.5 s; at most
   6 times a minute, then the car keeps it.
 * **A busy or missing device:** the source is given back, 3 more tries (1, 2, 4 s), then not until the next stream.
-* **Directions alone** (radio playing) are not played: step 2 of the plan. Siri and calls are not taken.
+* **Directions alone** (radio playing) never take the source; §11.6 plays them. Siri and calls are §12.
+* **A ringtone** (`audioType alert`) is played as music is; the car's own source is back 3 s after it, not after 15.
 * **The song:** `Title · Artist` as the factory Jukebox sends it (`04 E2 <len> <UTF-16LE>`). Up to 32
   characters stand still; longer lines stand 3 s, then move 3 characters a second, twice around, and rest on the
   start. Not while the car talks. Cleared with `04 E2 02 00 00`. The cluster's Jukebox state (`0x114`, `07 FF FF FF FF
   FF E0 0F`) is sent only when the factory's own frame was seen on can0, so that it can be put back.
+* **Time and track** (same frame, built as `SendClusterData_Progress` does): operation `7B`, area 7, preset `1F`, track number
+  or `FFFF`, seconds, minutes, hours, frequency `1FF`, disc `F`; once a second while it changes. The phone tells the time at a
+  change only; in between it is counted. A song without an artist shows its album (a podcast's show), one without a title
+  its app.
+* **Somebody calls:** with `CALL_KEYS` (§12.4) the caller's name takes the song's place while it rings.
+* **SEEK on the wheel** is next and previous on the phone while our source is on (held: the phone winds), else the car's.
 * `Documents/carplay/music_last.txt`: the last session's events (sources, streams, counts; no song names).
+
+### 11.6 Directions over the car's own source, and MUTE
+
+`NAVI=1`: a spoken direction (type 101) while the radio, USB or a disc plays. Its source stays; the factory's own prompt
+channel is opened for it, `0x0112 2A`, and the words go to `plughw:0,0`, where the factory's prompts play.
+
+* **Order:** the first loud sample → `2A 01` → 0.2 s → the words from their beginning (nothing is lost: cpaudio keeps 3 s) →
+  0.7 s of quiet → the player plays out → `2A 00`. Renewed every 5 s, closed by `cp_snd.py` alone after 15 s.
+* **What one hears:** FM is silent while the channel is open (measured on a car, docs/54 §8); it is not lowered.
+* **One voice at a time.** While the car's own map, voice command, phone or Siri is open, ours waits (its newest 3 s are kept);
+  if one of them starts during ours, ours ends: it needs the same device. During CarPlay's own calls and Siri a direction is not heard.
+* **Over CarPlay's own music** no channel is needed: mixed in software as before. Music that starts in the middle of a
+  sentence waits for its end.
+* `plughw:0,0` is exclusive: busy → that one direction is given up, logged.
+
+**MUTE on the wheel** (with either switch on):
+
+| MUTE | Does |
+|---|---|
+| pressed while a direction is spoken, CarPlay's or the car map's | directions off, until switched on again |
+| held 0.5 s, at any time | directions off, or on again |
+| pressed at any other time, or during a call or voice command | the car's own mute, as ever |
+
+Two notes tell which: down = off, up = on. Off means both: CarPlay's directions are not played and do not lower the music,
+and the car's own map voice is closed as it opens (`0x0112 00 00`, "hush"; its first 0.2 s or so may be heard). A new
+session starts with directions on. The factory's own setting `Mute Navigation Guidance` does it for 10 s: a fixed timer in
+UISM (docs/54 §6). Nothing in UISM is changed; with its setting on, UISM no longer sees the presses that are ours.
 
 Known gaps: with MUSIC switched on during a session, sound starts with the phone's next stream and the song appears
 from the next session on (the phone is asked for it when it connects). RADIO
 pressed while the car's own source is already FM steps to the next band and is seen as the driver's choice (emulator).
 
 Tests: `test_cp_music.py` (the relay against a scripted car, `cp_snd.py`'s allow-list, `cpaudio` with real encrypted
-packets into a real-time stand-in for `aplay`: level, byte order, ducking, losses; SETUP on the real receiver).
+packets into a real-time stand-in for `aplay`: level, byte order, ducking, losses, a direction by itself, the notes; SETUP
+on the real receiver). `audio_emulator_e2e.sh` (23 checks: directions, MUTE, SEEK, the car's map voice, a call, music, with
+the real Xorg, UISM, MICOM manager and ALSA). `cp_snd.py` can open `0x01` and `0x2A`, close `0x00`, and nothing else.
 
 1.5.0: the unit's ALSA library writes 24 KB of debug lines a second to `aplay`'s stderr, which went into a file in
 `/tmp` (20 MB of RAM): full after about 14 minutes. `lib/cperr.h` now passes on only the real messages, 40 at most.
 
-## 12. Siri on the steering wheel's voice button (1.5.0, 2026-12-22; host-tested and run in the emulator against the real Xorg, UISM, AppVR and MICOM manager, not yet on the car)
+## 12. Siri, calls and voice apps (1.5.0; calls and the echo canceller 1.7.0, 2026-12-23; host-tested and run in the emulator against the real Xorg, UISM, AppVR and MICOM manager, not yet on the car)
 
-**Off by default** (`SIRI=0`; MENU → `Siri on voice button`) until the car has proven it. While CarPlay runs:
+**Off by default** (`SIRI=0`; MENU → `Siri on voice button`) until the car has proven it. The sound path without the button
+(Siri opened on the phone, calls, voice apps) is there with `MUSIC=1`, too. While CarPlay runs, with `SIRI=1`:
 
 | The driver | Gets |
 |---|---|
@@ -491,16 +530,14 @@ car microphone ─► arecord hw:1,0,3 ──► lib/cpsiri ──► RTP, 20 ms
   goes to the car after 6 s. In all cases the kernel frees the button.
 * **The order.** 0.25 s: "get ready" to the phone. 0.5 s: voice channel, microphone and speakers open, "button down". So
   they are open when the phone's SETUP comes. Let go: "button up". No SETUP within 5 s: everything goes back.
-* **The car's voice channel** is the one its own voice command uses (`0x0112 01`). It takes the music down and is
-  the only channel `cp_snd.py` can open. It closes at the end of Siri, at the end of `cp_snd.py`'s input, and by itself
+* **The car's voice channel** is the one its own voice command uses (`0x0112 01`). It takes the music down. It closes at the end of Siri, at the end of `cp_snd.py`'s input, and by itself
   when it was not renewed for 15 s. The music relay (§11) keeps its source while Siri is open.
 * **The microphone** is opened as the factory's AppVR opens it: `hw:1,0,3`, S16_LE, 16 kHz, stereo, 1024 frames at a time,
   the first 3 reads thrown away, left channel. The form Excursion 27 recorded in mono (14 bits, bit 14 noise) is
   recognised by its sign bit and decoded. Then: high-pass at 110 Hz against road rumble, and a slow gain for quiet
   speech (18 dB at most, on speech only). Before it, the codec clock is set as AppVR does (`/dev/gpio_ctl`, ioctl
   `0x741b`; no other number is ever sent to that device).
-* **No echo canceller:** while Siri speaks for longer than 0.9 s the phone gets silence, until 0.1 s after its last
-  word. Chimes do not mute it, and a press opens it at once. `SIRI_DUPLEX=1` turns this off.
+* **The speakers** get 48 kHz stereo; cpsiri's own filter makes it from the phone's 16 kHz.
 * **Packets:** a counter is never used twice with one key, also when the stream is opened again; lost time stays lost in
   the time stamps. The format is checked against a published test vector (steelbrain-carplay, MIT).
 * **When something is missing** (no helper, no microphone, no channel) the button stays the car's, or the phone gets
@@ -511,12 +548,43 @@ car microphone ─► arecord hw:1,0,3 ──► lib/cpsiri ──► RTP, 20 ms
 (strongly suggested, not measured with speech); the microphone's real level; that the phone answers `requestSiri`
 in this form; how loud Siri is; how much road noise is left.
 
-Known gaps: phone calls over CarPlay (type 100 `telephony`) are not taken. A game that wants the buttons for itself has
-to wait until the CarPlay session has ended.
+### 12.2 The echo canceller (`lib/cpdsp.c`)
 
-Tests: `test_cp_siri.py` (the controller against a scripted car and phone, the button's logic with random keys, `cpsiri`
-with a phone that decrypts, the whole receiver); `siri_emulator_e2e.sh` (the real UISM and Xorg: held, pressed, killed in
-the middle of a hold).
+The microphone hears the car's loudspeakers and the car takes nothing out (docs/54 §4). A caller would hear himself.
+
+* **Where the echo is** is measured from the sound, not assumed: pipe, player, amplifier, air and recorder add up to something
+  nobody tells. Both signals at 2 kHz, correlated by phase and averaged over looks 0.5 s apart, up to 1 s; then to one sample.
+  Counted in samples, because reads and writes come in lumps while the two counts run evenly.
+* **Taking it out:** SpeexDSP 1.2.1 (BSD, `third_party/speexdsp`, licence shipped): 160 ms filter, then its preprocessor for the
+  rest of the echo and the road (15 dB in calls, 8 dB for Siri, whose recogniser takes noise better than bent speech).
+* **Until it has learned the car** (some 3 to 6 s of the other side's speech) the phone gets silence while the other side
+  speaks: from 0.06 s in a call, from 0.9 s with Siri, so that chimes do not close the microphone. After that both may talk
+  at once. What was learned is kept for the next stream of the session and dropped if it does not fit.
+* **It judges itself** twice a second (is the echo still in what goes out?) and goes back to the silence if it lost it.
+* `SIRI_DUPLEX=1` never closes the microphone. `siri_last.txt` tells `echo found | cancelled | lost`, delay, dB taken out.
+
+In simulated cabins (delays 120 to 340 ms, reflections, a loudspeaker that bends, clocks 60 ppm apart, both talking; 8 voices):
+18 dB or more gone, near speech kept. Its own test: `lib/test_cpdsp.c`; the whole loop in real time: `test_cp_siri.py` `t_echo`.
+
+### 12.3 Calls and voice apps
+
+A type 100 stream with a microphone that is not Siri's (`telephony`, or what a voice app asks for) takes the same path; the
+packets are the same. **[I]**: no log of ours holds one. Meant for phone calls, Zoom and voice chats: whatever the iPhone sends
+to CarPlay. The music relay keeps its source meanwhile. If the iPhone keeps a call on the car's Bluetooth, the factory does it
+as ever and our buttons go back to the car.
+
+### 12.4 CALL and END on the wheel (`CALL_KEYS=0`, not in the menu)
+
+Answering and hanging up need iAP2 messages (`0x415B`, `0x415C`, state `0x4155`) declared when the phone connects. No phone was
+seen accepting that from a car like ours, and another project lost whole sessions to such a declaration. So it is off, and with
+`CALL_KEYS=1` a fuse in `Documents/carplay/call_keys.txt` keeps it to one try: `sent` or `rejected` = never again (delete the
+file to try again), `works` = used from then on. Without it a call is answered on the touch screen.
+
+Known gaps: a game that wants the buttons for itself has to wait until the CarPlay session has ended.
+
+Tests: `test_cp_siri.py` (the controller against a scripted car and phone, the buttons' logic with random keys, `cpsiri`
+with a phone that decrypts, a simulated cabin, the receiver, the fuse); `siri_emulator_e2e.sh` (the real UISM and Xorg: held,
+pressed, killed in the middle of a hold) and `audio_emulator_e2e.sh` (§11).
 
 ## 13. The CarPlay tile in Home > Media (1.6.0, 2026-12-22; host-tested and run in the emulator with the real menu, UISM and mount, not yet on the car)
 
@@ -535,6 +603,9 @@ own line art). A tap opens CarPlay. `cp_service.py` starts `cp_tile.py` from a c
   The list comes from the bus, or from the menu's own log lines when the switch is turned on later; if anything
   is missing there, the next one from the car is waited for. The car sends its list again at boot and at each
   plug-in, which hides the tile; ours follows 0.3 s later.
+* **A tap opens CarPlay and makes it the car's source** (with the audio relay on): the service tells the receiver
+  `M play <tap>` for up to 40 s, until a phone is there; once per tap the receiver takes the source, or presses Play first
+  when nothing plays. A source the driver chose before does not stand in the way. Without the relay it only opens CarPlay.
 * **A tap** is the menu's event 190, command 70. UISM ignores it while the Jukebox is empty. The menu sends the same by
   itself when a tile appears while Media is open, so nothing is believed for 1.5 s after each show.
 * **Music on the Jukebox** (the car's own list has byte 28 set): everything is given back and the car's tile stays.

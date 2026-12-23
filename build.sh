@@ -63,8 +63,19 @@ clang --target=i686-linux-gnu --sysroot="$G80_R" -march=i686 -O2 -fPIC -fno-stac
       -Wa,-mrelax-relocations=no -c -o "$OUT/obj/cpstream.o" "$LIB/cpstream.c"
 clang --target=i686-linux-gnu --sysroot="$G80_R" -march=i686 -O2 -fPIC -fno-stack-protector -Wall -Wextra -Werror \
       -Wa,-mrelax-relocations=no -c -o "$OUT/obj/cpaudio.o" "$LIB/cpaudio.c"
-clang --target=i686-linux-gnu --sysroot="$G80_R" -march=i686 -O2 -fPIC -fno-stack-protector -Wall -Wextra -Werror \
-      -Wa,-mrelax-relocations=no -c -o "$OUT/obj/cpsiri.o" "$LIB/cpsiri.c"
+# cpsiri with its echo canceller: SpeexDSP's files (third_party/speexdsp) and ours in one object, SSE2 (every Atom)
+# because x87 arithmetic is several times slower
+SPX="$D/third_party/speexdsp"
+DSPO=()
+for f in "$LIB/cpsiri.c" "$LIB/cpdsp.c" "$SPX/mdf.c" "$SPX/preprocess.c" "$SPX/fftwrap.c" "$SPX/smallft.c" "$SPX/filterbank.c"; do
+    case "$f" in "$SPX"/*) warn=-w ;; *) warn="-Wall -Wextra -Werror" ;; esac
+    o="$OUT/obj/dsp_$(basename "$f" .c).o"
+    # shellcheck disable=SC2086
+    clang --target=i686-linux-gnu --sysroot="$G80_R" -march=i686 -msse2 -mfpmath=sse -O2 -fPIC -fno-stack-protector $warn \
+          -DHAVE_CONFIG_H -I"$SPX" -I"$LIB" -Wa,-mrelax-relocations=no -c -o "$o" "$f"
+    DSPO+=("$o")
+done
+"$G80_LLD" -m elf_i386 -r -o "$OUT/obj/cpsiri.o" "${DSPO[@]}"
 clang --target=i686-linux-gnu --sysroot="$G80_R" -march=i686 -O2 -fPIC -fno-stack-protector -Wall -Wextra -Werror \
       -Wa,-mrelax-relocations=no -c -o "$OUT/obj/cpkeys.o" "$LIB/cpkeys.c"
 "$G80_LLD" -m elf_i386 -shared --build-id=sha1 -z noexecstack -soname libcpchacha.so \
@@ -81,6 +92,7 @@ cp "$OUT/obj/cpchacha.o" "$OUT/lib/cpchacha.obj"
 cp "$OUT/obj/cpaudio.o" "$OUT/lib/cpaudio.obj"
 cp "$OUT/obj/cpstream.o" "$OUT/lib/cpstream.obj"
 rm -rf "$OUT/obj" "$OUT/lib/__pycache__"
+cp "$SPX/COPYING" "$OUT/lib/speexdsp-COPYING.txt"
 
 # data: decoder pre-warm clip, setup codes, defaults (SPLIT_PLAN.md B3/B4: nothing of the owner's iPhone
 # or pairing ships: the clip is made from nothing, and each car makes its own identity and device id

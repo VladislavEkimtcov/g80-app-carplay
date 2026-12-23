@@ -83,10 +83,14 @@ Its mute is separate from its volume, and easy to miss [S]:
   settings, which is about the steering wheel's MUTE key.
 * It is cleared by the voice row of the pop-up behind the `NAVI` speaker icon, by the voice command `Turn Guidance On`, or
   by resetting the navigation settings.
+* **`Mute Navigation Guidance`** is a fixed 10 s: UISM starts a single timer (`TimerManager::TimeoutNaviTTSMute`, 10 000 ms, in the
+  code, no setting for it) when MUTE is pressed while guidance speaks, and the setting's own text says "will mute guidance for
+  10 seconds". CarPlay's own switch on the same button: spec 80 §11.6.
 * A prompt on demand, with a route set: press `MAP` while the map is showing, or tap the `NAVI` speaker icon.
 * The voice is the factory voice recognition's text-to-speech [M]: AppNavi logs `TTS data : <the sentence>`, AppVR plays it
   on `plughw:0,0`, and the map opens mix byte **`0x00`** (`0x0112 00 01`, then `00 00` after `NAVI_TTS_PLAY_END_NOTI`).
-  Every spoken sentence is therefore in the system log as text.
+  Every spoken sentence is therefore in the system log as text. AppVR ends each with `AUDIO OUT END [ERROR]`, also those that
+  were heard in full [M]: not a failure.
 * The voice button (`OnHandlePTTKey`) opens `0x01`, not `0x00`; do not take it for the map.
 
 ## 7. Emulator limits

@@ -61,6 +61,16 @@ ROUTE_GUIDANCE = None
 # StartNowPlayingUpdates (0x5000) that asks for it. None (default) = nothing is asked.
 NOW_PLAYING = None
 NOW_PLAYING_BODY = None
+# The phone's calls (cp_siri.Calls): a callable(msgid, plist) for CallStateUpdate (0x4155) and the 0x4154 body that asks
+# for them. CALL_CONTROL: AcceptCall and EndCall are declared too, as a first try ('calls'). No phone was seen taking
+# that yet, and a new declaration has cost lvalen91/carplayd the whole session until a replug: off by default, and
+# CALL_TRIED(word) hears 'sent' and 'rejected', so that the caller tries it once. After a reject: 'full', as ever.
+CALL_STATE = None
+CALL_STATE_BODY = None
+CALL_CONTROL = False
+CALL_TRIED = None
+OUTBOX = []                  # [(msgid, body)] from other threads, sent one by one when the link is free
+IDENTIFIED = [None]          # the variant the phone accepted in this session
 ROUTE_COMPONENT = 42         # = the RouteGuidanceDisplayComponent id of identification() parameter 30
 
 
@@ -97,8 +107,9 @@ def identification(variant='full', cp_iface=CP_IFACE):
     (the retry after an IdentificationRejected)."""
     body = (_s(0, 'G80') + _s(1, 'DH92-retromod') + _s(2, 'G80 retromod') +
             _s(3, 'G80RM00001') + _s(4, '1.0.0') + _s(5, '1.0.0'))
-    if variant == 'full':
-        body += _ids(6, [0x4154, 0x5000, 0x5002, 0x5200, 0x5203])
+    full = variant in ('full', 'calls')
+    if full:
+        body += _ids(6, [0x4154] + ([0x415B, 0x415C] if variant == 'calls' else []) + [0x5000, 0x5002, 0x5200, 0x5203])
         body += _ids(7, [0x4E0A, 0x4E0B, 0x4E0E, 0x4155, 0x5001, 0x5201, 0x5202])
         body += _u8(8, 2) + _u16(9, 0)
     else:
@@ -107,7 +118,7 @@ def identification(variant='full', cp_iface=CP_IFACE):
     body += _s(12, 'en') + _s(13, 'en')
     usb_host = _u16(0, 1) + _s(1, 'IAP2-USBHost') + _p(2, []) + _u8(3, cp_iface) + _p(4, [])
     body += _p(16, usb_host)
-    if variant == 'full':
+    if full:
         body += _p(20, _u16(0, 2) + _s(1, 'G80') + _u8(2, 0) + _s(6, 'G80'))
         body += _p(30, _u16(0, ROUTE_COMPONENT) + _s(1, 'RouteGuidance'))
     return body
@@ -119,6 +130,14 @@ def start_route_guidance_body(component=None):
     lvalen91/carplayd crates/metadata/src/subscribe.rs and youcci/playport Iap2Messages.kt."""
     c = ROUTE_COMPONENT if component is None else component
     return _u16(0, c) + _p(1, []) + _p(2, [])
+
+
+def _call_tried(word):
+    try:
+        if CALL_TRIED is not None:
+            CALL_TRIED(word)
+    except Exception as e:
+        A.log('call control hook error: %r' % (e,))
 
 
 def _route_hook(msgid, plist):
@@ -306,8 +325,13 @@ def iap2_session(tr, chip, cert, seconds, state, on_identified=None):
     state.setdefault('identification', 'no_StartIdentification')
     state['iap2_authentication'] = 'no_request'
     tries = {'ident': 0}
+    variants = (['calls'] if CALL_CONTROL else []) + ['full', 'minimal']
+    IDENTIFIED[0] = None
+    del OUTBOX[:]
     while time.time() < end_all and not (STOP_REQUESTED and STOP_REQUESTED()):
         L.retransmit()
+        if OUTBOX and L.pending is None and IDENTIFIED[0]:
+            L.send_msg(*OUTBOX.pop(0))
         item = L.next_item(0.25)
         if item == 'dead':
             state['link_end'] = 'tty_gone'
@@ -364,9 +388,11 @@ def iap2_session(tr, chip, cert, seconds, state, on_identified=None):
         elif msgid == 0xAA04:
             state['iap2_authentication'] = 'FAILED'
         elif msgid == 0x1D00:
-            variant = 'full' if tries['ident'] == 0 else 'minimal'
+            variant = variants[min(tries['ident'], len(variants) - 1)]
             tries['ident'] += 1
             tries['variant'] = variant
+            if variant == 'calls':
+                _call_tried('sent')
             body = identification(variant)
             A.log('identification (%s, CarPlay interface %d): %s' % (variant, CP_IFACE, A.hx(body)))
             L.send_msg(0x1D01, body)
@@ -376,29 +402,35 @@ def iap2_session(tr, chip, cert, seconds, state, on_identified=None):
             state['identification'] = 'ACCEPTED (%s)' % tries['variant'] + (
                 ' after REJECTED params=%s' % tries['rejected'] if tries.get('rejected') else '')
             state['identified_at'] = time.time()
+            IDENTIFIED[0] = tries['variant']
             if on_identified:
                 on_identified()
-            if ROUTE_GUIDANCE is not None and tries.get('variant') == 'full':
+            if ROUTE_GUIDANCE is not None and tries.get('variant') != 'minimal':
                 L.send_msg(0x5200, start_route_guidance_body())
                 state['route_guidance'] = 'requested'
                 replied = True
-            if NOW_PLAYING is not None and NOW_PLAYING_BODY and tries.get('variant') == 'full':
+            if NOW_PLAYING is not None and NOW_PLAYING_BODY and tries.get('variant') != 'minimal':
                 L.send_msg(0x5000, NOW_PLAYING_BODY)
                 state['now_playing'] = 'requested'
                 replied = True
+            if CALL_STATE is not None and CALL_STATE_BODY and tries.get('variant') != 'minimal':
+                OUTBOX.append((0x4154, CALL_STATE_BODY))
         elif msgid == 0x1D03:
             bad = ['%d' % k for k, _v in plist]
             A.log('IdentificationRejected, parameters named: %s raw %s' % (bad, A.hx(p[9:-1])))
             state['identification'] = 'REJECTED params=%s' % ','.join(bad)
             tries['rejected'] = ','.join(bad)
-            if tries['ident'] < 2:
+            if tries.get('variant') == 'calls':
+                _call_tried('rejected')
+            if tries['ident'] < len(variants):
                 L.ack()
+                variant = variants[tries['ident']]
                 tries['ident'] += 1
-                tries['variant'] = 'minimal'
-                body = identification('minimal')
-                A.log('retry with the minimal identification: %s' % A.hx(body))
+                tries['variant'] = variant
+                body = identification(variant)
+                A.log('retry with the %s identification: %s' % (variant, A.hx(body)))
                 L.send_msg(0x1D01, body)
-                state['identification'] = 'REJECTED params=%s, retry_minimal_sent' % ','.join(bad)
+                state['identification'] = 'REJECTED params=%s, retry_%s_sent' % (','.join(bad), variant)
                 replied = True
         elif msgid == 0x4300:
             state['carplay_availability'] = A.hx(p[9 + 6:-1])
@@ -413,8 +445,15 @@ def iap2_session(tr, chip, cert, seconds, state, on_identified=None):
                 NOW_PLAYING(msgid, plist)
             except Exception as e:
                 A.log('now playing hook error: %r' % (e,))
+        elif msgid == 0x4155 and CALL_STATE is not None:
+            state['calls'] = 'updates'
+            try:
+                CALL_STATE(msgid, plist)
+            except Exception as e:
+                A.log('call state hook error: %r' % (e,))
         if not replied:
             L.ack()
+    IDENTIFIED[0] = None
     if ROUTE_GUIDANCE is not None:
         _route_hook('end', [])
     state['phone_messages'] = ','.join(seen) or 'none'
@@ -828,6 +867,12 @@ class _MockPhone(object):
                 self.playing_start = [(k, dict(parse_params(v))) for k, v in parse_params(p[9 + 6:-1])]
                 song = [0, 9, 0, 1] + list(bytearray(b'Song\x00'))
                 self._push(0x5001, [(0, song), (1, [0, 5, 0, 0, 1])])
+            elif msgid == 0x4154:
+                self._push(0x4155, [(1, list(bytearray(b'Mom\x00'))), (2, [2]), (3, [1]), (4, list(bytearray(b'u1\x00')))])
+                if IDENTIFIED[0] == 'calls':
+                    OUTBOX.append((0x415B, _u8(0, 0)))
+            elif msgid == 0x415B:
+                self.answered = dict(parse_params(p[9 + 6:-1]))
             elif msgid == 0x5200:
                 self.route_start = dict(parse_params(p[9 + 6:-1]))
                 # a turn 250 m ahead onto 'Main St' (maneuver index 1, type 2 = right turn)
@@ -944,6 +989,25 @@ def selftest():
             or dict(got[0][1]).get(3) != [2] or st.get('route_guidance') != 'updates' or phone.errors):
         print('FAIL route guidance: start %r got %r state %r errors %r' % (rs, got, st, phone.errors))
         ok = False
+    # calls: declared first; rejected -> 'full', and never tried again; the updates and the outbox
+    global CALL_STATE, CALL_STATE_BODY, CALL_CONTROL, CALL_TRIED
+    for reject, want in ((False, 'ACCEPTED (calls)'), (True, 'ACCEPTED (full) after REJECTED params=30')):
+        got, no = [], []
+        CALL_STATE, CALL_STATE_BODY = (lambda m, pl: got.append((m, pl))), _p(1, []) + _p(2, [])
+        CALL_CONTROL, CALL_TRIED = True, no.append
+        try:
+            phone = _MockPhone(reject_first=reject)
+            st = iap2_session(phone, _MockChip(), [(i * 31 + 7) & 0xFF for i in range(908)], 3.0, {})
+        finally:
+            CALL_STATE = CALL_STATE_BODY = CALL_TRIED = None
+            CALL_CONTROL = False
+        ids = [phone.idents[i].get(6, []) for i in range(len(phone.idents))]
+        said = [0x5B in x for x in ids]
+        if (st.get('identification') != want or [g[0] for g in got] != [0x4155] or no != ['sent', 'rejected'][:1 + int(reject)]
+                or said != ([True, False] if reject else [True]) or phone.errors
+                or getattr(phone, 'answered', None) != (None if reject else {0: [0]})):
+            print('FAIL calls reject=%s: %r got %r errors %r %r' % (reject, st, got, phone.errors, said))
+            ok = False
     # now playing hook, next to route guidance: 0x5000 asks, 0x5001 is handed over
     global NOW_PLAYING, NOW_PLAYING_BODY
     got, routes = [], []

@@ -49,28 +49,66 @@ def blk(pid, body):
     return bytearray(struct.pack('>HH', 4 + len(body), pid)) + body
 
 
-def update(title=None, artist=None, status=None):
+def update(title=None, artist=None, status=None, album=None, track=None, ms=None, app=None):
     item, play = bytearray(), bytearray()
     if title is not None:
         item += blk(1, title.encode('utf-8') + b'\x00')
     if artist is not None:
         item += blk(12, artist.encode('utf-8') + b'\x00')
+    if album is not None:
+        item += blk(6, album.encode('utf-8') + b'\x00')
+    if track is not None:
+        item += blk(7, struct.pack('>H', track))
     if status is not None:
         play += blk(0, [status])
+    if ms is not None:
+        play += blk(1, struct.pack('>I', ms))
+    if app is not None:
+        play += blk(7, app.encode('utf-8') + b'\x00')
     return [(0, list(item)), (1, list(play))]
 
 
 # ------------------------------------------------------------------ pure parts
 def t_now_playing():
-    want = ('00180000 00040001 00040004 00040006 0004000c 00100001 00040000 00040001 00040007').replace(' ', '')
+    want = ('00180000 00040001 00040004 00040006 00040007 0004000c 00100001 00040000 00040001 00040007').replace(' ', '')
     got = binascii.hexlify(bytes(bytearray(M.start_body()))).decode()
-    check(got == want.replace('00180000', '00140000'), '0x5000 body as the working receiver, without artwork: %s' % got)
+    check(got == want, '0x5000 body as the working receiver, without artwork: %s' % got)
     n = M.NowPlaying()
     check(n.feed(update(u'Título', u'Björk', 1)) and (n.title, n.artist, n.status) == (u'Título', u'Björk', 1), 'full')
     check(not n.feed(update(status=2)) and n.title == u'Título' and n.status == 2, 'a delta keeps the rest')
     check(n.feed(update(u'Next')) and n.artist == u'Björk', 'title only')
     n.feed([(0, [0, 200, 0, 1, 65]), (1, [0, 1])])
     check(n.title == u'Next', 'malformed is ignored')
+    n = M.NowPlaying()
+    n.feed(update(u'Song', u'Band', 1, track=7, ms=61500), 100.0)
+    check(n.track == 7 and n.position(100.0) == 61 and n.position(110.0) == 71, 'track, and the time goes on by itself')
+    n.feed(update(status=2), 110.0)
+    check(n.position(500.0) == 71, 'a pause stops it')
+    n.feed(update(status=1), 600.0)
+    check(n.position(601.0) == 72, 'and it goes on from there')
+    n.feed(update(ms=5000), 700.0)
+    check(n.position(700.0) == 5 and n.track == 7, 'wound back')
+    n.feed(update(u'Other'), 800.0)
+    check(n.position(800.0) is None and n.track == 0, 'another song: not the old numbers')
+    n.feed([(1, list(blk(1, struct.pack('>I', 9000)))), (0, list(blk(1, b'Third\x00') + blk(7, b'\x00\x02')))], 900.0)
+    check(n.position(900.0) == 9 and n.track == 2, 'the title behind the numbers')
+    n = M.NowPlaying()
+    check(n.feed(update(u'Episode 12', u'', album=u'The Show')) and n.line() == u'Episode 12 \u00b7 The Show', 'a podcast: its show')
+    n = M.NowPlaying()
+    check(n.feed(update(app=u'YouTube')) and n.line() == u'YouTube', 'no title at all: the app')
+
+
+def t_frame():
+    """0x114 as ExternalNotifier::SendClusterData_Progress builds it."""
+    f = bytearray(M.state_frame(track=12, secs=3 * 3600 + 25 * 60 + 9))
+    v = 0
+    for x in f:
+        v = (v << 8) | x
+    got = [(v >> 57) & 0x7F, (v >> 56) & 0, (v >> 32) & 0xFFFF, (v >> 26) & 0x3F, (v >> 19) & 0x7F, (v >> 13) & 0x3F,
+           (v >> 4) & 0x1FF, v & 0xF]
+    check(len(f) == 8 and f[0] == 0x07 and f[1] == 0xFF and got[2:] == [12, 9, 25, 3, 0x1FF, 0xF], 'fields: %r' % got)
+    check(M.state_frame(secs=5)[2:4] == b'\xff\xff', 'no track number: FFFF, as the factory')
+    check(M.state_frame(secs=10 ** 7) and M.state_frame(track=70000, secs=1)[2:4] == b'\xff\xff', 'never out of its field')
 
 
 def t_line():
@@ -127,6 +165,18 @@ def t_gate():
             g.take()
     check(n <= S.MAIN_PER_MIN, 'at most %d switches a minute' % S.MAIN_PER_MIN)
     check(S.TP_CLEAR == b'\x04\xe2\x02\x00\x00' and S.tp_line(u'AB') == b'\x04\xe2\x04A\x00B\x00', 'the factory payload')
+    g = S.Gate(c)
+    check(g.offer('say 1') is None and g.take() == ('say', 1) and g.offer('mix 1') is None and g.take() == ('mix', 1),
+          'the prompt channel and the voice channel')
+    check(g.offer('hush') is None and g.take() == ('hush',) and g.take() is None, 'the map voice off')
+    c.t += S.MIX_KEEP_S + 1
+    check([g.take(), g.take(), g.take()] == [('mix', 0), ('say', 0), None], 'a receiver that hangs: both close')
+    g.offer('say 1'); g.take()
+    check(g.ending() == [('say', 0)], 'and at the end')
+    for bad in ('say', 'say 2', 'hush 1', 'hush 0x01'):
+        check((g.offer(bad) or '').startswith('refused'), 'refused: %s' % bad)
+    n = len([1 for _ in range(100) if g.offer('hush') is None])
+    check(n <= S.MIX_PER_MIN, 'hush: not a storm (%d)' % n)
     check(S.last_source([0x8212, 0xB0, 0x22]) == 0xB0 and S.last_source([0x82, 0x12, 0x10]) == 0x10
           and S.last_source([1, 2]) is None and S.last_source(None) is None, 'the 0x0212 answer')
 
@@ -226,11 +276,31 @@ class Rig(object):
         self.snd.up = True
         self.r = M.Relay(self.snd, self.audio, self.car, lambda: self.pauses.append(self.c.t), can, None, self.c, **kw)
         self.audio.on = self.player
-        self.snd.on = lambda s: s == 'main 1' and self.acks and self.r.on_snd('ok main 0x61 0')
+        self.snd.on = self.gate
         self.acks = True
-        self.dead = False
+        self.dead = self.two = False
+        self.said = 'say 0'
+
+    def gate(self, s):
+        if s == 'main 1' and self.acks:
+            self.r.on_snd('ok main 0x61 0')
+        elif s in ('say 1', 'say 0') and self.acks:
+            if s == self.said:
+                return                       # a renewal
+            self.said = s
+            self.r.on_snd('ok ' + s)
+            self.car.ev.append(('mix', 0x2A, int(s[4])))         # our own line comes back in the car's log
 
     def player(self, s):
+        if s.startswith('chime'):
+            self.r.on_audio('audible voice')
+        if s == 'play 2':
+            self.r.on_audio('player start')
+            self.r.on_audio('player end 1' if self.dead else 'player ready')
+            self.two = not self.dead
+        elif s == 'play 0' and self.two:
+            self.two = False
+            self.r.on_audio('player end 0')
         if s.startswith('open'):
             self.r.on_audio('port %s 5555' % s.split()[1])
         elif s == 'play 1':
@@ -284,7 +354,140 @@ def t_relay_silent():
     check(g.r.open_stream(dict(MEDIA, type=101, audioType='default'), b'\x01' * 32) == 5555, 'directions')
     g.r.on_audio('audible voice')
     g.run(2)
-    check(g.r.state == 'idle', 'directions alone do not take the source (step 2 of the plan)')
+    check(g.r.state == 'idle' and g.snd.take() == [], 'directions alone do not take the source, and without the switch say nothing')
+
+
+NAVI = {'type': 101, 'audioFormat': 0x8000, 'audioType': 'default', 'input': None}
+
+
+def t_say():
+    """Directions over the car's own source."""
+    g = Rig(on=False, navi=True)
+    check(g.r.open_stream(MEDIA, b'\x01' * 32) is None and g.r.open_stream(NAVI, b'\x01' * 32) == 5555, 'only directions')
+    g.run(1)
+    g.snd.take(); g.audio.take()
+    g.r.on_audio('audible voice')
+    g.r.tick()
+    check(g.snd.take() == ['say 1'] and g.audio.take() == [], 'the channel first')
+    g.run(0.4)
+    check(g.audio.take() == ['play 2'] and g.r.state == 'idle' and g.r.say == 'play', 'then the words; the source stays')
+    g.run(12)
+    check(g.snd.take().count('say 1') == 2, 'a long one keeps it open')
+    check(not g.r.mix_open, 'our own channel is not the car talking')
+    g.r.on_audio('quiet voice')
+    check(g.audio.take() == ['play 0'] and g.snd.take() == ['say 0'] and g.r.say is None, 'and closed after the last word')
+    g.r.set_navi(False)
+    g.r.on_audio('audible voice')
+    g.run(1)
+    check(g.snd.take() == [], 'switched off, live')
+    g = Rig(navi=True)                               # with the relay: over the music nothing is switched
+    g.r.open_stream(NAVI, b'\x01' * 32)
+    g.play(); g.snd.take(); g.audio.take()
+    g.r.on_audio('audible voice'); g.run(2, heard=0); g.r.on_audio('quiet voice'); g.run(1, heard=0)
+    check(g.snd.take() == [] and g.audio.take() == [], 'our source is on: mixed there')
+    g = Rig(navi=True)                               # music starts in the middle of a direction
+    g.r.open_stream(NAVI, b'\x01' * 32)
+    g.run(0.2)
+    g.r.on_audio('audible voice'); g.run(0.6)
+    g.r.open_stream(MEDIA, b'\x01' * 32); g.r.on_audio('audible media'); g.run(1, heard=0)
+    check(g.r.state == 'idle' and 'main 1' not in g.snd.take(), 'music waits for the end of the sentence')
+    g.r.on_audio('quiet voice'); g.run(1, heard=0)
+    check(g.r.state == 'hold' and g.audio.take()[-1] == 'play 1', 'then it is the source')
+    for what, ev in (('the car talks', ('mix', 1, 1)), ('the map talks', ('mix', 0, 1))):
+        g = Rig(on=False, navi=True)
+        g.r.open_stream(NAVI, b'\x01' * 32); g.run(0.2)
+        g.car.ev = [ev]; g.run(0.2); g.snd.take()
+        g.r.on_audio('audible voice'); g.run(1)
+        check(g.snd.take() == [], '%s: ours waits' % what)
+        g.car.ev = [(ev[0], ev[1], 0)]; g.run(0.5)
+        check(g.snd.take()[:1] == ['say 1'], 'and comes after it')
+    g.car.ev = [('mix', 0, 1)]; g.run(0.2)
+    check(g.r.say is None and g.snd.take()[-1] == 'say 0', 'the map starts during ours: one voice at a time')
+    g = Rig(on=False, navi=True)
+    g.r.open_stream(NAVI, b'\x01' * 32); g.run(0.2)
+    g.r.on_audio('audible voice'); g.run(1)
+    g.snd.take(); g.car.ev = [('mix', 1, 1)]; g.run(0.5)
+    check(g.r.say is None and g.snd.take() == ['say 0'], 'the car\'s voice command opens: ours stops, it needs the device')
+    g = Rig(on=False, navi=True)
+    g.r.open_stream(NAVI, b'\x01' * 32); g.run(0.2)
+    g.dead = True
+    g.r.on_audio('audible voice'); g.run(3)
+    o = g.snd.take()
+    check(o == ['say 1', 'say 0'] and g.r.count['errors'] == 1, 'the device is busy: given up for this one: %r' % o)
+    g.dead, g.acks = False, False
+    g.audio.take()
+    g.r.on_audio('quiet voice'); g.r.on_audio('audible voice'); g.run(5)
+    check(g.snd.take() == ['say 1', 'say 0'] and 'play 2' not in g.audio.take(), 'no answer: nothing is played')
+    g.acks = True
+    g.r.on_audio('quiet voice'); g.r.on_audio('audible voice'); g.run(0.6)
+    g.snd.take()
+    g.r.speech(True)
+    check(g.r.say is None and g.snd.take() == ['say 0'], 'Siri opens: the direction stops')
+
+
+def t_mute():
+    """MUTE on the wheel."""
+    g = Rig(on=False)
+    check(g.r.mute_mode() == 0, 'nothing on: the car\'s button')
+    g = Rig(on=False, navi=True)
+    g.r.open_stream(NAVI, b'\x01' * 32); g.run(0.2)
+    check(g.r.mute_mode() == 1, 'held it is ours')
+    g.r.on_audio('audible voice'); g.run(0.6)
+    check(g.r.mute_mode() == 2, 'while a direction is spoken a press, too')
+    g.audio.take(); g.snd.take()
+    g.r.mute()
+    check(g.audio.take() == ['vmute 1', 'chime 0'] and g.r.vmute, 'off, and two notes say so')
+    check(g.r.mute_mode() == 1, 'the notes are no direction')
+    g.r.on_audio('quiet voice'); g.run(1); g.snd.take(); g.audio.take()
+    g.r.command({'type': 'duckAudio', 'params': {'durationMs': 500, 'volume': -13.98}})
+    check(g.audio.take() == [], 'the music is not turned down for nothing')
+    g.car.ev = [('mix', 0, 1)]; g.run(0.2)
+    check(g.snd.take() == ['hush'] and g.r.mute_mode() == 2, 'the car\'s map voice is off as well')
+    g.car.ev = [('mix', 0, 0)]; g.run(0.2)
+    g.audio.up = False                               # cpaudio died meanwhile
+    g.audio.take()
+    g.r.open_stream(NAVI, b'\x01' * 32)
+    check(g.audio.take()[0] == 'vmute 1', 'a new cpaudio is told')
+    g.r.mute()
+    check(g.audio.take() == ['vmute 0', 'chime 1'] and not g.r.vmute, 'on again')
+    g.r.on_audio('quiet voice'); g.run(1); g.snd.take()
+    g.car.ev = [('mix', 0, 1)]; g.run(0.2)
+    check(g.snd.take() == [] and g.r.mute_mode() == 2, 'the map speaks')
+    g.r.mute()
+    check(g.snd.take() == ['hush'], 'pressed during its sentence: off at once')
+    g = Rig()
+    g.car.ev = [('mix', 0, 1)]; g.run(0.3)
+    check(g.r.mute_mode() == 2, 'only the relay is on, nothing plays: the map\'s voice counts, too')
+    g = Rig()                                        # only the relay is on: the notes are heard over the radio, too
+    g.play(); g.r.set(False); g.run(0.5); g.r.set(True); g.snd.take(); g.audio.take()
+    g.r.mute(); g.run(0.6)
+    check(g.snd.take() == ['say 1'] and g.audio.take() == ['vmute 1', 'chime 0', 'play 2'], 'notes without our source')
+
+
+def t_tile():
+    """The tile in Home > Media, a ringtone, and who is calling."""
+    g = Rig()
+    check(not g.r.play(), 'nothing plays yet: Play is to be pressed')
+    g.play()
+    g.car.ev = [('main', 0xB0, 0)]; g.run(0.1)
+    check(g.r.state == 'idle' and not g.r.holds(), 'the driver chose XM')
+    g.r.on_audio('st m_heard=0')
+    check(g.r.play(), 'the phone plays on')
+    g.run(1, heard=0)
+    check(g.r.state == 'hold' and g.r.holds(), 'the tile takes it back')
+    g = Rig(hold_s=15.0)
+    g.r.open_stream(dict(MEDIA, audioType='alert'), b'\x01' * 32)
+    g.r.tick(); g.r.on_audio('audible media'); g.run(1, heard=0)
+    check(g.r.state == 'hold', 'it rings through the car')
+    for h in range(1, 5):
+        g.run(1, heard=h * 1000)
+    check(g.r.state == 'idle' and g.snd.take()[-1] == 'main 0', 'and the radio is back soon after')
+    g = Rig()
+    g.r.on_iap2(0x5001, update(u'Song', u'Band', 1)); g.play(); g.run(1, heard=0); g.snd.take()
+    g.r.show(u'Mom'); g.run(1.5, heard=0)
+    g.r.show(None); g.run(1.5, heard=0)
+    t = [x for x in g.snd.take() if x.startswith('text')]
+    check(t == ['text ' + cp_tp.hexs(S.tp_line(x)) for x in (u'Mom', u'Song \u00b7 Band')], 'the caller, then the song: %r' % t)
 
 
 def t_relay_driver():
@@ -417,6 +620,20 @@ def t_relay_text():
     g.play()
     check(g.r.can.sent == [], 'no state frame when there is none to go back to')
     check(M.state_frame() == b'\x07\xff\xff\xff\xff\xff\xe0\x0f', 'the state-only frame')
+    can = Can()
+    g = Rig(can=can)
+    can.inbox = [(0x114, FM114)]
+    g.r.on_iap2(0x5001, update(u'Song', u'Band', 1, track=3, ms=10000))
+    g.play(); g.run(4, heard=0)
+    f = [d for i, d in can.sent]
+    check(4 <= len(f) <= 6 and len(set(f)) == len(f) and all([bytearray(d)[2:4] == bytearray([0, 3]) for d in f]),
+          'the time, once a second, with the track: %d' % len(f))
+    g.r.on_iap2(0x5001, update(status=2)); g.run(1.2, heard=0); del can.sent[:]
+    g.run(5, heard=0)
+    check(can.sent == [], 'paused: nothing changes, nothing is sent')
+    g.r.on_iap2(0x5001, update(status=1)); g.car.ev = [('mix', 1, 1)]; g.run(0.2, heard=0); del can.sent[:]
+    g.run(3, heard=0)
+    check(can.sent == [], 'nor while the car talks')
 
 
 # ------------------------------------------------------------------ cp_snd.py as a process
@@ -587,6 +804,77 @@ def t_cpaudio(tmp):
     check(int(st['m_under']) <= 2 and st['m_over'] == '0', 'no starving, no overflow: %r' % st)
 
 
+def t_cpaudio_voice(tmp):
+    """A direction alone (play 2): its own player, every word although the channel takes a while, no music in it; the
+    driver's switch and its two notes."""
+    import dcard
+    exe, lib = build(tmp)
+    enc = dcard.Native(lib).encrypt
+    pl = os.path.join(tmp, 'player.py')
+    open(pl, 'w').write(PLAYER)
+    out = os.path.join(tmp, 'voice.pcm')
+    if os.path.exists(out):
+        os.remove(out)
+    lines = []
+    a = M.LineProc('cpaudio', [exe, '--player', 'exit 9', '--voice-player', 'exec "%s" "%s" "%s"' % (sys.executable, pl, out)],
+                   None, lines.append)
+
+    def wait(what, secs=4.0):
+        end = time.time() + secs
+        while time.time() < end:
+            for i, x in enumerate(list(lines)):
+                if x.startswith(what):
+                    del lines[:i + 1]
+                    return x
+            time.sleep(0.01)
+        return None
+    a.start()
+    k1, k2 = b'\x31' * 32, b'\x32' * 32
+    a.put('open media ' + cp_tp.hexs(k1))
+    music = Phone(enc, int(wait('port media').split()[2]), k1, 1000, 8000)
+    a.put('open voice ' + cp_tp.hexs(k2))
+    voice = Phone(enc, int(wait('port voice').split()[2]), k2, 3000, 8000)
+    tm = threading.Thread(target=music.run, args=(4.5,))
+    tm.start()
+
+    def say(n):                                          # silence, n s of speech, silence: as the phone sends it
+        voice.run(0.8, amp=0)
+        voice.run(n)
+        voice.run(1.6, amp=0)
+    tv = threading.Thread(target=say, args=(1.5,))
+    tv.start()
+    check(wait('audible voice'), 'heard')
+    time.sleep(0.6)                                      # the car's channel opens
+    a.put('play 2')
+    check(wait('player start') and wait('quiet voice', 6.0), 'over')
+    a.put('play 0')
+    check(wait('player end') == 'player end 0', 'played by the second player')
+    tv.join(); tm.join()
+    b = levels(open(out, 'rb').read())
+    on = [i for i, (m, v) in enumerate(b) if v > 4000]
+    check(72 <= len(on) <= 78, 'all of its 1.5 s, from the first word (%d blocks of 20 ms)' % len(on))
+    check(on and on[0] <= 12, 'at once, not after the silence before it (block %d)' % (on[0] if on else -1))
+    check(max([m for m, v in b]) < 400, 'no music in it')
+    os.remove(out)
+    a.put('vmute 1')
+    del lines[:]
+    say(0.5)
+    check(not [x for x in lines if 'voice' in x and not x.startswith('st')], 'switched off: not even announced')
+    a.put('chime 0')
+    check(wait('audible voice'), 'the notes are')
+    a.put('play 2')
+    check(wait('quiet voice'), 'and end')
+    a.put('play 0')
+    wait('player end')
+    pcm = open(out, 'rb').read()
+    n = 960 * 4
+    seen = [(level(pcm[i:i + n], 880, 0, 0.02), level(pcm[i:i + n], 660, 0, 0.02)) for i in range(0, len(pcm) - n + 1, n)]
+    hi = [i for i, (x, y) in enumerate(seen) if x > 2000 and x > 2 * y]
+    lo = [i for i, (x, y) in enumerate(seen) if y > 2000 and y > 2 * x]
+    check(hi and lo and 2 <= len(hi) <= 6 and 2 <= len(lo) <= 6 and hi[-1] < lo[0], 'two notes, down: %r %r' % (hi, lo))
+    a.close()
+
+
 def t_cpaudio_ends(tmp):
     exe = os.path.join(tmp, 'cpaudio')
     lines = []
@@ -645,12 +933,13 @@ def t_receiver(tmp):
 def main():
     tmp = tempfile.mkdtemp(prefix='cp_music_')
     try:
-        for f in (t_now_playing, t_line, t_scroll, t_gate, t_relay_basic, t_relay_silent, t_relay_driver, t_relay_vr,
+        for f in (t_now_playing, t_frame, t_line, t_scroll, t_gate, t_relay_basic, t_relay_silent, t_say, t_mute, t_tile, t_relay_driver, t_relay_vr,
                   t_relay_blocked, t_relay_off, t_relay_text, t_serve):
             f()
         t_log(tmp)
         if '--pure' not in sys.argv:
             steady(lambda: t_cpaudio(tmp), FAILS, ('no starving',))
+            steady(lambda: t_cpaudio_voice(tmp), FAILS)
             steady(lambda: t_cpaudio_ends(tmp), FAILS)
             t_receiver(tmp)
     finally:

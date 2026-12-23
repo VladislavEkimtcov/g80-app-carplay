@@ -343,8 +343,8 @@ def test_port_pure():
           'update_config_text keeps comments and appends missing keys: %r' % (upd,))
     check(aj.get('menu_item') == {'id': 'hud-clear', 'label': 'Clear navi arrow'},
           'app.json: MENU item Clear navi arrow (launcher 1.5.0)')
-    check([it['id'] for it in aj['menu_items']] == ['hud-clear', 'ride-out', 'on-plug', 'music', 'siri', 'jukebox']
-          and [it['id'] for it in aj['menu_more']] == ['warm-boot'],
+    check([it['id'] for it in aj['menu_items']] == ['hud-clear', 'ride-out', 'on-plug', 'music', 'navi', 'siri']
+          and [it['id'] for it in aj['menu_more']] == ['jukebox', 'warm-boot'],
           'app.json: 6 menu_items (launchers before 1.9.0 drop an app with more), the rest in menu_more')
     check([it['label'] for it in aj['menu_items'][1:] + aj['menu_more']]
           == [P.menu_toggle_label(m, P.CONFIG[k][0] == 1) for m, k, _ in P.MENU_TOGGLES],
@@ -1271,6 +1271,7 @@ def test_adapter():
         check(lines('ready', 3), 'adapter: ready right after hello')
         check(lines('menu-label ride-out Bad cable guard: On', 2), 'adapter: sends initial ride-out label')
         check(lines('menu-label on-plug Auto-start on plug: On', 2), 'adapter: sends initial on-plug label (on by default)')
+        check(lines('menu-label navi Directions over radio: Off', 2), 'adapter: sends the directions label (off by default)')
         check(lines('menu-label jukebox Replace jukebox icon: Off', 2), 'adapter: sends the jukebox label (off by default)')
         check(lines('menu-label warm-boot Prewarm at boot: On', 2), 'adapter: sends initial warm-boot label (on by default)')
         check(lines('title Plug in iPhone'), 'adapter: tile says Plug in iPhone')

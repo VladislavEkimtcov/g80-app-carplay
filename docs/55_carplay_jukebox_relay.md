@@ -1,6 +1,6 @@
 # 55. CarPlay sound as the car's Jukebox source, and the CarPlay tile
 
-Status (CarPlay 1.6.1): the relay and the tile are built, **off by default, proven in the emulator, not yet on a car**.
+Status (CarPlay 1.7.0): the relay, directions over the radio and the tile are built, **off by default, proven in the emulator, not yet on a car**.
 Measurements behind it: [54](54_carplay_audio_mic_probe_card.md). How it is built: `specs/80_carplay.md` sections 11 (relay)
 and 13 (tile). **[M]** measured, **[S]** read in factory source or symbols, **[R]** from a working open receiver (`carplayd`),
 **[I]** inferred.
@@ -10,11 +10,14 @@ and 13 (tile). **[M]** measured, **[S]** read in factory source or symbols, **[R
 1. **Music as the Jukebox source, with the Maps voice mixed in** (built). Source `0x61`, `hw:0,1`, 48 kHz stereo. While the
    phone's music plays, its Maps voice is mixed into the same stream in software and the music is lowered under it. No
    mixed channel is opened, so nothing is cut. With it goes the `Title · Artist` line on the cluster.
-2. **Maps voice over the radio**: channel `0x2A` and `plughw:0,0`, with its own switch. Not started.
+2. **Maps voice over the radio** (built, 1.7.0): channel `0x2A` and `plughw:0,0`, with its own switch, `Directions over radio`.
+   The radio is silent, not lowered, while a direction is spoken ([54](54_carplay_audio_mic_probe_card.md) §8).
 3. ~~The factory map's own channel, if it only lowers the radio.~~ Dropped: the map's channel is `0x00` [M], and it cuts
    the radio out like `0x2A` and `0x01` do ([54](54_carplay_audio_mic_probe_card.md) §8), so it gains nothing.
 
-Phone calls stay on the factory's Bluetooth.
+MUTE on the wheel switches both voices, CarPlay's and the car map's, off and on (spec §11.6).
+
+Calls: [56](56_carplay_siri.md) §6.
 
 ## 2. What the phone sends
 
@@ -25,7 +28,7 @@ Phone calls stay on the factory's Bluetooth.
 | `duckAudio` `{durationMs: 500, volume: -13.98}` before a prompt, `unduckAudio` after: when and by how many dB to lower the music | [M] |
 | Music: stream type 100, `audioType media`, PCM 48 kHz stereo over a cable; closed while Siri or a call uses type 100 | [R]; not seen by us yet |
 | Samples are big-endian over a cable | [R]; the receiver also checks it itself |
-| Song: `0x5000` with a list of wanted fields (an empty request is ignored); reply `0x5001`: group 0 = item (1 title, 4 duration ms, 6 album, 12 artist), group 1 = playback (0 status, 1 elapsed ms, 7 app) | [R] |
+| Song: `0x5000` with a list of wanted fields (an empty request is ignored); reply `0x5001`: group 0 = item (1 title, 4 duration ms, 6 album, 7 track number, 12 artist), group 1 = playback (0 status, 1 elapsed ms, 7 app) | [R] |
 
 ## 3. Rules for the source switch
 
@@ -46,6 +49,10 @@ In the emulator, with the real UISM and MICOM manager and a pretend phone sendin
 | Silence | back to the car's source |
 | RADIO pressed while CarPlay plays | let go within 0.1 s, Pause sent to the phone, nothing given back |
 | Receiver killed | text cleared, source given back by the helper, no process left |
+| Directions with the car's source playing (1.7.0) | only `0x2A` opens and closes; no `0x0110` |
+| MUTE pressed during one; after it a direction, and the car map's channel `0x00` opened | the factory sees no key; nothing played; `0x00` closed at once |
+| MUTE pressed while nobody speaks | the factory's own F5 |
+| SEEK with our source, and without | the phone's; the factory's F6 |
 | A 43-character song | one window a second to the cluster's text line, cleared at the end |
 
 **Trap:** the unit's ALSA library writes debug lines to `aplay`'s stderr, 24 KB a second. In a file in `/tmp` that filled the
@@ -53,7 +60,12 @@ In the emulator, with the real UISM and MICOM manager and a pretend phone sendin
 
 `0x61` held 92 s on a car without being taken back [M].
 
-**Only a car can show:** whether the iPhone opens a `media` stream, and how the cluster shows the line.
+**The cluster's Jukebox frame** `0x114`, from the factory's `SendClusterData_Progress` [S]: 64 bits, most significant first:
+operation (7, `7B`), area (4, 7), preset (5, `1F`), track (16, `FFFF` = none), second (6), minute (7), hour (6), frequency (9,
+`1FF`), disc (4, `F`). The unit sends it once a second while a song plays.
+
+**Only a car can show:** whether the iPhone opens a `media` stream, how the cluster shows the line and the time, how loud a
+direction is on `0x2A`, and how much of the car map's voice slips out before it is closed.
 
 ## 4. The tile in Home > Media
 

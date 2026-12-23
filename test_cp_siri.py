@@ -236,10 +236,10 @@ def t_phone_opens():
     r.s.teardown(None)
     r.run(4)
     check(r.s.state == 'idle' and r.snd.got[-1] == 'mix 0', 'a player that hangs is not waited for')
-    for k, v in (('audioType', 'telephony'), ('input', None), ('audioFormat', 0x8000), ('type', 101)):
+    for k, v in (('input', None), ('audioFormat', 0x8000), ('type', 101)):
         m = dict(META)
         m[k] = v
-        check(r.s.open_stream(m, b'\x01' * 32) is None, 'not Siri: %s' % k)
+        check(r.s.open_stream(m, b'\x01' * 32) is None, 'not a talk we can serve: %s' % k)
     for k, v in (('peer', None), ('peer', ('x;rm', 1, 0, 0)), ('dataPort', None), ('in_key', None)):
         m = dict(META)
         m[k] = v
@@ -259,13 +259,64 @@ def t_car():
     check('pass 1' in r.keys.got, 'a call: the button is the car\'s')
     r.log.ev = [('mix', 2, 0), ('mix', 0x2A, 1)]
     r.run(0.3)
-    check(r.keys.got[-2:] == ['pass 0', 'siri 0'], 'after it ours again; a spoken prompt is no reason')
+    check([x for x in r.keys.got if x[:4] == 'pass'][-1] == 'pass 0', 'after it ours again; a spoken prompt is no reason')
     r.log.ev = [('mix', 1, 1)]
     r.run(0.3)
-    check(r.keys.got[-2] == 'pass 1', 'the car\'s own voice command')
+    check([x for x in r.keys.got if x[:4] == 'pass'][-1] == 'pass 1', 'the car\'s own voice command')
     r.log.ev = [('mix', 1, 0)]
     r.run(0.3)
-    check(r.keys.got[-2] == 'pass 0', 'and its end')
+    check([x for x in r.keys.got if x[:4] == 'pass'][-1] == 'pass 0', 'and its end')
+
+
+CALL = dict(META, audioType='telephony')
+
+
+def msg(*kv):
+    return [(k, list(bytearray(v if isinstance(v, bytes) else bytes(bytearray([v]))))) for k, v in kv]
+
+
+def t_calls():
+    """A phone call or a voice app: the sound path without the voice button; the phone's calls and the wheel."""
+    r = Rig(on=False, sound=True)
+    r.run(0.2)
+    check('voice 0' in r.keys.got, 'the voice button is the car\'s alone')
+    r.clear()
+    check(r.s.open_stream(CALL, b'\x01' * 32) == 7000 and r.audio.got[-1].endswith(' 50000 call') and r.snd.got == ['mix 1'],
+          'a call: %r' % r.audio.got)
+    r.run(12)
+    check(r.keys.got.count('siri 1') == 0 and r.s.state == 'open' and r.snd.got.count('mix 1') >= 3, 'kept open; no Siri in it')
+    r.s.teardown([100]); r.run(4)
+    check(r.s.state == 'idle' and r.snd.got[-1] == 'mix 0' and r.s.count['calls'] == 1, 'hung up')
+    check(r.s.open_stream(dict(CALL, audioType='default'), b'\x01' * 32) == 7000, 'an app that asks for the microphone')
+    r.s.set(False, False)
+    check(r.s.state == 'idle' and r.s.open_stream(CALL, b'\x01' * 32) is None, 'switched off in the middle')
+    got, wants = [], {'mute': 1, 'media': 0, 'call': 0}
+    r = Rig(on=False, sound=False, extra=lambda: wants, press=lambda n, d: got.append((n, d)))
+    r.run(0.2)
+    check(r.keys.on and r.s.open_stream(CALL, b'\x01' * 32) is None, 'only MUTE: the buttons, no talk')
+    r.clear()
+    wants.update({'mute': 2, 'media': 1})
+    r.run(0.1)
+    check('mute 2' in r.keys.got and 'media 1' in r.keys.got, 'told at once')
+    r.run(3)
+    check(r.keys.got.count('mute 2') >= 3, 'and once a second')
+    for l in ('next 1', 'next 0', 'mute', 'call 1', 'junk 1', 'end 2'):
+        r.s.on_keys(l)
+    check(got == [('next', True), ('next', False), ('mute', True), ('call', True)], 'presses: %r' % got)
+    sent = []
+    c = V.Calls(lambda m, b: sent.append((m, b)) or True)
+    check(bytes(bytearray(c.start_body())) == b'\0\4\0\0\0\4\0\1\0\4\0\2\0\4\0\3\0\4\0\4', '0x4154 body')
+    check(c.ringing() is None and not c.busy() and c.key('end') == 'no call' and c.key('call') == 'nobody is calling', 'no call')
+    c.on_iap2(0x4155, msg((1, b'Mom\0'), (2, 2), (3, 1), (4, b'u1\0')))
+    check(c.ringing() == u'Mom' and c.busy() and c.key('call') == 'answered' and sent == [(0x415B, [0, 5, 0, 0, 0])], 'answered')
+    c.on_iap2(0x4155, msg((2, 4), (4, b'u1\0')))
+    check(c.ringing() is None and c.busy() and c.key('end') == 'ended' and sent[-1][0] == 0x415C, 'ended')
+    c.on_iap2(0x4155, msg((2, 0), (4, b'u1\0')))
+    check(not c.busy(), 'over')
+    c.on_iap2(0x4155, msg((0, b'+15550100\0'), (2, 1), (3, 2), (4, b'u2\0')))
+    check(c.ringing() is None and c.busy(), 'our own call out is not somebody calling')
+    c.on_iap2(0x4155, [(2, []), (77, [1, 2])])
+    check(not V.Calls(None).busy() and V.Calls(None).key('call') == 'not possible', 'the phone did not allow it')
 
 
 def t_life():
@@ -274,7 +325,7 @@ def t_life():
     r.up[0] = False
     r.clear()
     r.run(0.1)
-    check(r.keys.got == ['siri 0', 'quit'] and r.snd.got == ['mix 0'], 'the link is lost: %r' % r.keys.got)
+    check([x for x in r.keys.got if x.startswith('siri') or x == 'quit'] == ['siri 0', 'quit'] and r.snd.got == ['mix 0'], 'the link is lost: %r' % r.keys.got)
     r.keys.on = False
     r.s.on_keys('gone')
     r.run(5)
@@ -400,16 +451,18 @@ def t_keys(tmp):
         t, down, script = 0, {}, []
         for _ in range(60):
             t += rnd.choice((5, 40, 200, 600))
-            k = rnd.choice((59, 59, 59, 76, 30))
+            k = rnd.choice((59, 59, 63, 63, 76, 30, 64, 61))
             c = rnd.random()
             if c < 0.15:
                 script.append('%d siri %d' % (t, rnd.randint(0, 1)))
             elif c < 0.3:
                 script.append('%d pass %d' % (t, rnd.randint(0, 1)))
+            elif c < 0.45:
+                script.append('%d %s %d' % (t, rnd.choice(('voice', 'mute', 'media', 'call')), rnd.randint(0, 1)))
             else:
                 down[k] = 1 - down.get(k, 0)
                 script.append('%d key %d %d' % (t, k, down[k]))
-        for k in (59, 76, 30):
+        for k in (59, 63, 76, 30, 64, 61):
             if down.get(k):
                 script.append('%d key %d 0' % (t + 5, k))
         script.append('%d tick' % (t + 500))
@@ -423,6 +476,24 @@ def t_keys(tmp):
             check(False, 'random keys %d: %r\n%s\n%r' % (n, st, ' | '.join(script), sim(script)))
             return
     check(True, 'random keys')
+    # MUTE, SEEK, CALL and END
+    MD, MU = '%d key 63 1', '%d key 63 0'
+    check(sim([MD % 0, MU % 100]) == ['key 63 1', 'key 63 0'], 'MUTE: the car\'s, at once, while we want nothing')
+    check(sim(['0 mute 1', MD % 10, MU % 130, '300 tick']) == ['key 63 1', 'key 63 0'], 'pressed: the car\'s mute')
+    check(sim(['0 mute 1', MD % 10, '520 tick', MU % 900]) == ['mute'], 'held: directions')
+    check(sim(['0 mute 2', MD % 10, '20 mute 1', MU % 900]) == ['mute'], 'pressed while a direction is spoken: directions, once')
+    check(sim(['0 mute 2', '0 pass 1', MD % 10, MU % 900]) == ['key 63 1', 'key 63 0'], 'a call in the car: its mute')
+    check(sim(['0 mute 1', MD % 10, '200 pass 1', MU % 900]) == ['key 63 1', 'key 63 0'], 'a call while it is held back')
+    seek = ['%d key 64 1', '%d key 64 0', '%d key 17 1', '%d key 17 0']
+    check(sim([k % (10 * i + 10) for i, k in enumerate(seek)]) == ['key 64 1', 'key 64 0', 'key 17 1', 'key 17 0'], 'SEEK: the car\'s')
+    check(sim(['0 media 1'] + [k % (10 * i + 10) for i, k in enumerate(seek)]) == ['next 1', 'next 0', 'prev 1', 'prev 0'], 'or ours')
+    check(sim(['0 media 1', '10 key 64 1', '20 media 0', '30 key 64 2', '40 key 64 0', '50 key 64 1', '60 media 1', '70 key 64 0']) ==
+          ['next 1', 'next 0', 'key 64 1', 'key 64 0'], 'a release goes the way its press went')
+    check(sim(['0 call 1', '10 key 61 1', '20 key 61 0', '30 key 62 1', '40 call 0', '50 key 62 0', '60 key 61 1', '70 key 61 0']) ==
+          ['call 1', 'call 0', 'end 1', 'end 0', 'key 61 1', 'key 61 0'], 'CALL and END')
+    check(sim(['0 voice 0', D % 10, '700 tick', '950 key 76 1', '950 key 76 0', U % 2000]) ==
+          ['key 59 1', 'key 76 1', 'key 76 0', 'key 59 0'], 'the voice button switched off')
+    check(sim(['0 mute 3', '0 media 2', '0 nonsense 1', MD % 10, MU % 20]) == ['key 63 1', 'key 63 0'], 'bad settings change nothing')
     p = subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     out = p.communicate(b'')[0]
     check(p.returncode == 3 and out.startswith(b'error'), 'no devices: an error, no hang')
@@ -452,12 +523,14 @@ while True:
 PLAYER = '''import os, sys, time
 out, t, n = open(sys.argv[1], 'ab'), None, 0
 while True:
-    d = os.read(0, 320)
+    d = os.read(0, 1920)
     if not d:
         break
-    t = t or time.time()
+    if t is None:
+        t = time.time()
+        open(sys.argv[1] + '.t', 'w').write('%.6f' % t)
     out.write(d); out.flush(); n += len(d)
-    w = t + n / 32000.0 - 0.12 - time.time()
+    w = t + n / 192000.0 - 0.12 - time.time()
     if w > 0:
         time.sleep(w)
 '''
@@ -504,11 +577,11 @@ class Phone(object):
             self.got.append((time.time(), v[0], v[1], v[2], v[3], struct.unpack('<Q', n8)[0],
                              struct.unpack('>%dh' % (len(pt) // 2), pt), len(d)))
 
-    def talk(self, port, secs, amp=6000, hz=800):
+    def talk(self, port, secs, amp=6000, hz=800, wave=None):
         t = time.time()
         for k in range(int(secs * 16000 / 120)):
             i = self.seq
-            pcm = struct.pack('>120h', *[int(amp * math.sin(2 * math.pi * hz * (i * 120 + j) / 16000.0)) for j in range(120)])
+            pcm = struct.pack('>120h', *wave[k * 120:(k + 1) * 120]) if wave else struct.pack('>120h', *[int(amp * math.sin(2 * math.pi * hz * (i * 120 + j) / 16000.0)) for j in range(120)])
             h = struct.pack('>BBHII', 0x80, 100, (i + 1) & 0xFFFF, i * 120, 0)
             n8 = struct.pack('<Q', i)
             self.u.sendto(h + bytes(bytearray(self.nat.encrypt(self.ko, b'\0' * 4 + n8, pcm, h[4:12]))) + n8, ('::1', port))
@@ -526,8 +599,16 @@ class Phone(object):
 def build(tmp):
     exe, lib = os.path.join(tmp, 'cpsiri'), os.path.join(tmp, 'libcpchacha.so')
     chacha = os.path.join(HERE, 'lib', 'cpchacha.c')
-    subprocess.check_call(['cc', '-O2', '-Wall', '-Wextra', '-Werror', '-o', exe, os.path.join(HERE, 'lib', 'cpsiri.c'),
-                           chacha, '-lpthread', '-lm'])
+    spx = os.path.join(HERE, 'third_party', 'speexdsp')
+    spxc = [os.path.join(spx, f + '.c') for f in ('mdf', 'preprocess', 'fftwrap', 'smallft', 'filterbank')]
+    inc = ['-DHAVE_CONFIG_H', '-I' + spx, '-I' + os.path.join(HERE, 'lib')]
+    objs = [os.path.join(tmp, os.path.basename(f)[:-2] + '.o') for f in spxc]
+    for f, o in zip(spxc, objs):
+        subprocess.check_call(['cc', '-O2', '-w', '-c', '-o', o, f] + inc)
+    ours = ['cc', '-O2', '-Wall', '-Wextra', '-Werror'] + inc
+    cpdsp = os.path.join(HERE, 'lib', 'cpdsp.c')
+    subprocess.check_call(ours + ['-o', exe, os.path.join(HERE, 'lib', 'cpsiri.c'), cpdsp, chacha] + objs + ['-lpthread', '-lm'])
+    subprocess.check_call(ours + ['-o', os.path.join(tmp, 'test_cpdsp'), os.path.join(HERE, 'lib', 'test_cpdsp.c'), cpdsp] + objs + ['-lm'])
     subprocess.check_call(['cc', '-O2', '-shared', '-fPIC', '-o', lib, chacha])
     for name, text in (('mic.py', MIC), ('player.py', PLAYER)):
         f = open(os.path.join(tmp, name), 'w')
@@ -572,7 +653,7 @@ def t_vector(exe):
 def t_talk(tmp, exe, nat):
     ko, ki = b'\x11' * 32, b'\x22' * 32
     ph = Phone(nat, ko, ki)
-    s = Sound(tmp, exe, 'a', extra=('--duplex', '0'))
+    s = Sound(tmp, exe, 'a', extra=('--duplex', '0', '--aec', '0'))      # steady tones: road noise to the canceller
     s.p.put('arm')
     check(s.wait('mic ok') == 'mic ok 16bit left', 'the factory\'s form: %r' % s.lines)
     check(not ph.got, 'armed: nothing is sent')
@@ -610,8 +691,7 @@ def t_talk(tmp, exe, nat):
     talk = [m for g, m in zip(got, loud) if t0 + 5.0 < g[0] < t0 + 5.7]
     check(talk and max(talk) == 0, 'silence while Siri speaks (%r)' % (max(talk) if talk else None))
     check(min(loud[-20:]) > 400, 'and the microphone again after it')
-    pcm = open(s.out, 'rb').read()
-    pcm = struct.unpack('<%dh' % (len(pcm) // 2), pcm)
+    pcm = heard(s.out)
     voiced = [i for i in range(0, len(pcm) - 1600, 1600) if max(pcm[i:i + 1600]) > 3000]
     check(28 <= len(voiced) <= 33, '3 s of Siri reached the speaker (%d tenths)' % len(voiced))
     mid = pcm[voiced[-12]:voiced[-12] + 8000]
@@ -625,6 +705,106 @@ def t_talk(tmp, exe, nat):
     s.p.put('open %s %s ::1 0 %d' % (cp_tp.hexs(ko), cp_tp.hexs(ki), ph.port))
     time.sleep(1.2)
     check(ph.got and ph.got[0][5] >= n and s.wait('mic start'), 'opened again: the counter goes on')
+    s.p.close(4.0)
+    ph.close()
+
+
+def heard(path):
+    """What the player got, 48 kHz stereo, as 16 kHz mono."""
+    pcm = open(path, 'rb').read()
+    n = len(pcm) // 12 * 12
+    return struct.unpack('<%dh' % (n // 2), pcm[:n])[::6]
+
+
+def t_echo_alone(tmp):
+    """The canceller by itself, in a car made of numbers."""
+    p = subprocess.Popen([os.path.join(tmp, 'test_cpdsp')], stdout=subprocess.PIPE)
+    out = p.communicate()[0].decode().strip()
+    check(p.returncode == 0 and 'checks, 0 failed' in out, 'the echo canceller: %s' % out)
+
+
+CABIN = '''import math, os, struct, sys, time
+# the car's microphone: what its loudspeakers said 0.15 s ago, with some reflections, and a driver who says 500 Hz now
+# and then; t = seconds since the start of the recorder
+path, n, t0 = sys.argv[1], 0, time.time()
+D = ((0, .5), (37, -.3), (90, .2), (233, .15), (610, -.08))
+far, at, tp = [], 0, None
+while True:
+    d = t0 + (n + 1024) / 16000.0 - time.time()
+    if d > 0:
+        time.sleep(d)
+    try:
+        if tp is None:
+            tp = float(open(path + '.t').read())
+        f = open(path, 'rb'); f.seek(at); b = f.read(); f.close()
+        b = b[:len(b) // 12 * 12]; at += len(b)
+        far += struct.unpack('<%dh' % (len(b) // 2), b)[::6]
+    except (IOError, OSError, ValueError):
+        pass
+    o = bytearray()
+    base = None if tp is None else int((t0 - tp - 0.15) * 16000)
+    for i in range(n, n + 1024):
+        v = 0.0
+        if base is not None:
+            for k, g in D:
+                j = base + i - k
+                if 0 <= j < len(far):
+                    v += g * far[j]
+        s = i / 16000.0
+        if s > 9.0 and s % 1.0 < 0.5:
+            v += 1500 * math.sin(2 * math.pi * 500 * s)
+        v = int(max(-32000, min(32000, v)))
+        o += struct.pack('<hh', v, 0)
+    n += 1024
+    try:
+        os.write(1, bytes(o))
+    except OSError:
+        break
+'''
+
+
+def t_echo(tmp, exe, nat):
+    """The whole path: the other side talks for 13 s, its voice comes back through the car's microphone. First the
+    microphone is closed meanwhile; then the echo is taken out and both sides are heard at once."""
+    import random
+    ko, ki = b'\x51' * 32, b'\x52' * 32
+    f = open(os.path.join(tmp, 'cabin.py'), 'w')
+    f.write(CABIN)
+    f.close()
+    ph = Phone(nat, ko, ki)
+    out = os.path.join(tmp, 'out_echo.pcm')
+    s = Sound(tmp, exe, 'echo', rec='exec "%s" "%s" "%s"' % (sys.executable, os.path.join(tmp, 'cabin.py'), out))
+    s.p.put('open %s %s ::1 0 %d call' % (cp_tp.hexs(ko), cp_tp.hexs(ki), ph.port))
+    port = int(s.wait('port ').split()[1])
+    rnd, v, y, e, to = random.Random(3), [], 0.0, 0.0, 0.0
+    for i in range(16000 * 13):                           # hiss in syllables: no speech, but as rich
+        if i % 1600 == 0:
+            to = rnd.choice((0.0, 0.5, 0.8, 1.0))
+        e += (to - e) * 0.004
+        y = 0.6 * y + rnd.uniform(-1, 1)
+        v.append(int(5000 * e * y))
+    t0 = time.time()
+    ph.talk(port, 13.0, wave=v)
+    time.sleep(0.3)
+    s.p.put('close')
+    s.wait('player end')
+    check(s.wait('echo cancelled', 0.1), 'learned: %r' % [x for x in s.lines if x[:4] == 'echo'])
+    st = s.stats()
+    check(st.get('call') == '1' and st.get('echo') == 'cancelled' and 100 <= int(st['delay']) <= 1100, 'said so: %r' % st)
+
+    def part(a, b):
+        return [x for g in ph.got if t0 + a < g[0] < t0 + b for x in g[6]]
+
+    def rms(v):
+        return math.sqrt(sum([x * x for x in v]) / float(max(1, len(v))))
+    first = [max([abs(x) for x in g[6]]) for g in ph.got if t0 + 1.0 < g[0] < t0 + 1.8]
+    check(first and max(first) == 0, 'before that nothing goes back')
+    late = part(7.6, 9.0)
+    check(rms(late) < 150, 'then the echo is gone: %.0f (it was about 1200)' % rms(late))
+    both = part(9.6, 13.0)
+    lv = [level(both[i:i + 1600], 500) for i in range(0, len(both) - 1599, 1600)]
+    loud = [x for x in lv if x > 700]
+    check(len(loud) >= 8, 'and the driver is heard while the other side talks (%d tenths of about 17)' % len(loud))
     s.p.close(4.0)
     ph.close()
 
@@ -870,6 +1050,106 @@ def t_live(tmp, exe, nat):
     check('streams 1' in open(os.path.join(d, 'dump', 'siri_last.txt')).read(), 'the record is written')
 
 
+def t_glue(tmp):
+    """The receiver between the wheel, the tile, the menu and the relay; the fuse of CALL_KEYS."""
+    import x15_live as X15
+    import x6_carplay as X6
+
+    class Relay(object):
+        def __init__(self):
+            self.got, self.playing, self.mode, self.src = [], False, 1, False
+
+        def __getattr__(self, name):
+            return lambda *a: self.got.append((name,) + a)
+
+        def play(self):
+            self.got.append(('play',))
+            return self.playing
+
+        def mute_mode(self):
+            return self.mode
+
+        def holds(self):
+            return self.src
+
+    class Rx(X15.Live15):
+        def __init__(self):
+            self.sent, self.up, self.tile_done = [], True, None
+
+        def send_hid(self, uid, rep):
+            self.sent.append((uid, list(rep)))
+            return True
+
+        def siri_ready(self):
+            return self.up
+    keep = (X15.MUSIC, X15.CALLS, X15.SIRI, X6.CALL_STATE, X6.CALL_STATE_BODY, X6.CALL_CONTROL, X6.CALL_TRIED,
+            X6.IDENTIFIED[0], dict(os.environ))
+    d = os.path.join(tmp, 'glue')
+    os.makedirs(d) if not os.path.isdir(d) else None
+    fuse = os.path.join(d, 'call_keys.txt')
+    try:
+        for k in ('X15_MUSIC', 'X15_NAVI', 'X15_SIRI', 'X15_CALL_KEYS'):
+            os.environ.pop(k, None)
+        rx, r = Rx(), Relay()
+        X15.MUSIC, X15.CALLS, X15.SIRI = None, None, None
+        check(X15.wheel_wants() == {'mute': 0, 'media': 0, 'call': 0}, 'nothing on: every button is the car\'s')
+        X15.MUSIC = r
+        r.mode, r.src = 2, True
+        check(X15.wheel_wants() == {'mute': 2, 'media': 1, 'call': 0}, 'the relay says what it wants')
+        rx.wheel('next', True); rx.wheel('next', False); rx.wheel('prev', True); rx.wheel('prev', False)
+        ix = X15.common.MEDIA_INDEX
+        check(rx.sent == [(2, [ix['next']]), (2, [0]), (2, [ix['prev']]), (2, [0])], 'SEEK: down and up: %r' % rx.sent)
+        rx.wheel('mute', True)
+        check(r.got[-1] == ('mute',), 'MUTE')
+        rx.wheel('call', True); rx.wheel('end', True)
+        check(len(rx.sent) == 4, 'CALL and END without calls: nothing')
+        del rx.sent[:]
+        check(rx.tile_play('7') == 'audio relay off' and rx.sent == [], 'the tile without the relay: only opens CarPlay')
+        os.environ['X15_MUSIC'] = '1'
+        rx.up = False
+        check(rx.tile_play('7') == 'not ready', 'no phone yet')
+        rx.up = True
+        check(rx.tile_play('7') == 'play' and rx.sent == [(2, [1]), (2, [0])] and ('play',) in r.got, 'then our source and Play')
+        check(rx.tile_play('7') == 'done' and len(rx.sent) == 2, 'once for one tap')
+        r.playing = True
+        check(rx.tile_play('8') == 'play' and len(rx.sent) == 2, 'it plays already: not paused by it')
+        X15.navi_set(rx, True)
+        X15.music_set(rx, False)
+        check(('set_navi', True) in r.got and ('set', False) in r.got and os.environ['X15_NAVI'] == '1'
+              and os.environ['X15_MUSIC'] == '0', 'the two switches, live')
+        # the fuse
+        X15.calls_start(d)
+        check(X15.CALLS is None and not os.path.exists(fuse), 'CALL_KEYS is off: nothing is declared')
+        os.environ['X15_CALL_KEYS'] = '1'
+        X15.calls_start(d)
+        check(X15.CALLS is not None and X6.CALL_CONTROL, 'on: tried')
+        X6.CALL_TRIED('sent')
+        check(open(fuse).read() == 'sent\n', 'noted before the phone answers')
+        X6.IDENTIFIED[0] = 'full'
+        check(X15.wheel_wants(lambda: True)['call'] == 0 and open(fuse).read() == 'sent\n', 'not taken: the buttons stay the car\'s')
+        X6.IDENTIFIED[0] = 'calls'
+        X15.CALLS.on_iap2(0x4155, msg((1, b'Mom\0'), (2, 2), (3, 1), (4, b'u1\0')))
+        check(X15.wheel_wants(lambda: False)['call'] == 1 and open(fuse).read() == 'sent\n' and r.got[-1] == ('show', u'Mom'),
+              'it rings: CALL, END and the name')
+        X15.wheel_wants(lambda: True)
+        check(open(fuse).read() == 'works\n', 'the session came up with it')
+        rx.wheel('call', True)
+        check(X6.OUTBOX and X6.OUTBOX.pop()[0] == 0x415B, 'CALL answers')
+        for word, again in (('sent', False), ('rejected', False), ('works', True)):
+            X15.CALLS = None
+            f = open(fuse, 'w')
+            f.write(word + '\n')
+            f.close()
+            X15.calls_start(d)
+            check((X15.CALLS is not None) == again, 'after "%s": %s' % (word, 'again' if again else 'never again'))
+    finally:
+        del X6.OUTBOX[:]
+        X15.MUSIC, X15.CALLS, X15.SIRI, X6.CALL_STATE, X6.CALL_STATE_BODY, X6.CALL_CONTROL, X6.CALL_TRIED = keep[:7]
+        X6.IDENTIFIED[0] = keep[7]
+        os.environ.clear()
+        os.environ.update(keep[8])
+
+
 def C32(k):
     return bytes(bytearray(k))
 
@@ -878,14 +1158,17 @@ def main():
     pure = '--pure' in sys.argv
     tmp = tempfile.mkdtemp(prefix='cp_siri_')
     try:
-        for f in (t_gate, t_serve, t_hold, t_silent, t_phone_opens, t_car, t_life, t_failures, t_relay, t_menu):
+        for f in (t_gate, t_serve, t_hold, t_silent, t_phone_opens, t_car, t_calls, t_life, t_failures, t_relay, t_menu):
             f()
         if not pure:
+            t_glue(tmp)
             t_keys(tmp)
             exe, nat = build(tmp)
             t_vector(exe)
             steady(lambda: t_talk(tmp, exe, nat), FAILS, ('evenly spaced', 'the chime does not close', 'counts',
                                                           'the first packet comes at once', 'the time stamps'))
+            t_echo_alone(tmp)
+            steady(lambda: t_echo(tmp, exe, nat), FAILS)
             steady(lambda: t_forms(tmp, exe, nat), FAILS)
             steady(lambda: t_trouble(tmp, exe, nat), FAILS)
             steady(lambda: t_noise(tmp, exe), FAILS)

@@ -64,22 +64,32 @@ RIDE_OUT_SECS=20
 #   keeps it parked there until CarPlay starts (or reverse camera opens) so CarPlay gets going faster
 CARPLAY_ON_PLUG=1
 WARM_AT_BOOT=1
-# audio relay (MENU > Enable audio relay): CarPlay music on the car's speakers, "Title - Artist" on the
-# instrument cluster (long ones scroll). The car's source is switched to its (empty) Jukebox while the iPhone
-# plays, spoken directions are mixed over the music, and the car's own source comes back after MUSIC_HOLD
-# seconds of silence, or at once when you pick one. Off (0) until proven on the car; not while a disc plays.
+# audio relay (MENU > Enable audio relay): everything the iPhone plays through CarPlay, on the car's speakers.
+# Music becomes the car's source (its empty Jukebox) while it plays, with "Title - Artist", the time and the track
+# number on the instrument cluster and SEEK on the wheel = next / previous; spoken directions are mixed over it. Siri,
+# phone calls and voice apps use the car's microphone, with their echo taken out. The car's own source comes back after
+# MUSIC_HOLD seconds of silence, or at once when you pick one. Off (0) until proven on the car; not while a disc plays.
 MUSIC=0
 MUSIC_DEV=hw:0,1
 MUSIC_HOLD=15
+# MENU > Directions over radio: spoken directions over whatever the car itself plays (radio, USB); its source stays.
+# With this or the relay on, MUTE on the wheel, held, or pressed while a direction is spoken, switches directions off
+# until the next such press (two notes down = off, up = on), the car's own map voice too. A press at any other time is
+# the car's own mute. The car's setting "Mute Navigation Guidance" does the same for 10 seconds only.
+NAVI=0
 # Siri on the steering wheel's voice button (MENU > Siri on voice button), only while CarPlay runs: hold the
 # button (SIRI_HOLD_MS milliseconds) = CarPlay's Siri through the car's microphone and speakers; press it = the
-# car's own voice command, as ever. SIRI_DUPLEX=1 leaves the microphone open while Siri speaks (the car has no echo
-# canceller for it). Off (0) until proven on the car. Times and levels of the last session: siri_last.txt
+# car's own voice command, as ever. SIRI_DUPLEX=1 never closes the microphone, even before the echo canceller has
+# learned the car. Off (0) until proven on the car. Times and levels of the last session: siri_last.txt
 SIRI=0
 SIRI_HOLD_MS=500
 SIRI_DUPLEX=0
+# CALL and END on the wheel for the iPhone's own calls (not in the menu: an experiment). It tells the iPhone about a
+# new ability when it connects, which may make that one connection fail; then it is not tried again (call_keys.txt).
+CALL_KEYS=0
 # a CarPlay tile in the car's own Home > Media (MENU > Replace jukebox icon) while the iPhone is there; a tap opens
-# CarPlay. It takes the place of the Jukebox, which is hidden while empty; music on the Jukebox keeps the car's own
-# tile. Nothing of the car is changed: our pictures lie over the car's from memory, never during a card update,
-# and a restart leaves nothing. Off (0) until proven on the car.
+# CarPlay and, with the audio relay on, makes it the car's source and presses Play. It takes the place of the Jukebox,
+# which is hidden while empty; music on the Jukebox keeps the car's own tile. Nothing of the car is changed: our
+# pictures lie over the car's from memory, never during a card update, and a restart leaves nothing. Off (0) until
+# proven on the car.
 JUKEBOX_TILE=0

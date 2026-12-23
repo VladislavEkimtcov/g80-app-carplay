@@ -42,7 +42,8 @@ import x15_guide as G  # noqa: E402
 X8 = L14.X8
 A = X8.A
 MUSIC = None                 # the music relay (music_relay()), for the SETUP hook and key lines "M 0|1"
-SIRI = None                  # Siri on the voice button (siri_start()), for the SETUP hook and key lines "S 0|1"
+SIRI = None                  # two-way voice and the wheel's buttons (siri_start()), for the SETUP hook and "S 0|1"
+CALLS = None                 # the phone's calls (cp_siri.Calls), told over iAP2
 HUD_RELAY = None             # the CarPlay -> HUD relay of this receiver (hud_relay()), for key line "H clear"
 C = L14.C
 BP = L14.BP
@@ -369,6 +370,7 @@ class Live15(L14.Live):
                           touch_port=touch_port, audio_cmd='', audio_dev='-', button_at=0)
         self.request_hook = self.on_request
         self.audio_open = self.music_open
+        self.tile_done = None
         if lib and lib != '-' and self.decrypt is not L14.dcard.python_decrypt:
             try:                                  # event/control channels through libcpchacha too
                 nat = L14.dcard.Native(lib)
@@ -715,9 +717,39 @@ class Live15(L14.Live):
 
     def music_pause(self):
         """The driver chose another source: Pause on the phone (HID media key 2, press and release)."""
-        self.send_hid(2, [2])
+        self.media_tap(2)
+
+    def media_tap(self, index):
+        self.send_hid(2, [index])
         time.sleep(0.05)
         self.send_hid(2, [0])
+
+    def wheel(self, name, down):
+        """A button of the steering wheel that is CarPlay's now (cp_siri.py): SEEK, MUTE, CALL, END."""
+        res = ''
+        if name in ('next', 'prev'):             # held = the phone winds, as with the keys on its own headset
+            self.send_hid(2, [common.MEDIA_INDEX[name] if down else 0])
+        elif name == 'mute' and MUSIC is not None:
+            MUSIC.mute()
+        elif name in ('call', 'end') and down and CALLS is not None:
+            res = CALLS.key(name)
+        if down:
+            A.log('wheel: %s %s' % (name, res))
+
+    def tile_play(self, nonce):
+        """The CarPlay tile in the car's Home > Media was tapped (the service says it for some seconds): make CarPlay
+        the car's source and press Play. Done once for each tap, when the phone can be reached."""
+        if not on('MUSIC'):
+            return 'audio relay off'
+        if nonce == self.tile_done:
+            return 'done'
+        if not self.siri_ready():
+            return 'not ready'
+        self.tile_done = nonce
+        m = music_relay(self)
+        if m is None or not m.play():            # it does not play yet
+            self.media_tap(1)
+        return 'play'
 
     def siri_ask(self, action):
         """requestSiri: 1 = get ready, 2 = button down, 3 = button up."""
@@ -818,7 +850,11 @@ class Live15(L14.Live):
             elif len(parts) == 2 and parts[0] == 'H' and parts[1] == 'clear':
                 res = hud_clear()
             elif len(parts) == 2 and parts[0] == 'M' and parts[1] in ('0', '1'):
-                res = music_set(parts[1] == '1')
+                res = music_set(self, parts[1] == '1')
+            elif len(parts) == 3 and parts[:2] == ['M', 'play']:
+                res = self.tile_play(parts[2])
+            elif len(parts) == 2 and parts[0] == 'V' and parts[1] in ('0', '1'):
+                res = navi_set(self, parts[1] == '1')
             elif len(parts) == 2 and parts[0] == 'S' and parts[1] in ('0', '1'):
                 res = siri_set(self, parts[1] == '1')
             common.append_log(self.input_path, '%.3f %s -> %s\n' % (time.time() - self.t0, ' '.join(parts), res))
@@ -1202,11 +1238,19 @@ def hud_clear():
     return res
 
 
+NO_RELAY = [False]           # it could not be made: not tried again at every stream
+
+
+def on(name):
+    """A sound switch: MUSIC (all of the phone's sound), NAVI (directions over the car's source), SIRI (voice button)."""
+    return os.environ.get('X15_' + name, '0') == '1'
+
+
 def music_relay(rx=None):
-    """X15_MUSIC=1: the music relay (cp_music.py, spec 80 section 11), made once per receiver; else None. Never
+    """MUSIC or NAVI on: the relay (cp_music.py, spec 80 section 11), made once per receiver; else None. Never
     raises: without it the session is as it was, silent."""
     global MUSIC
-    if MUSIC is not None or os.environ.get('X15_MUSIC', '0') != '1':
+    if MUSIC is not None or NO_RELAY[0] or not (on('MUSIC') or on('NAVI')):
         return MUSIC
     try:
         p = os.path.dirname(HERE)
@@ -1222,30 +1266,89 @@ def music_relay(rx=None):
         MUSIC = cp_music.make(common.env_str('CPAUDIO', '-'), common.env_str('MUSIC_DEV', 'hw:0,1'),
                               pause=lambda: rx and rx.music_pause(), can=can, log=A.log,
                               hold_s=common.env_float('MUSIC_HOLD', 15.0, 2, 600),
-                              outdir=common.env_str('TMP', '/tmp/g80x15'))
+                              outdir=common.env_str('TMP', '/tmp/g80x15'), on=on('MUSIC'), navi=on('NAVI'))
+        NO_RELAY[0] = MUSIC is None
         if MUSIC is not None:
-            A.log('music: relay on')
-        else:
-            os.environ['X15_MUSIC'] = '0'        # not again at every stream
+            A.log('music: relay made (music %d, directions %d)' % (on('MUSIC'), on('NAVI')))
     except Exception as e:
         A.log('music: relay unavailable: %r' % (e,))
-        os.environ['X15_MUSIC'] = '0'
+        NO_RELAY[0] = True
     return MUSIC
 
 
-def music_set(on):
+def music_set(rx, want):
     """The MENU switch, live. Switched on it is used from the phone's next stream (pause and play)."""
-    os.environ['X15_MUSIC'] = '1' if on else '0'
+    os.environ['X15_MUSIC'] = '1' if want else '0'
     if MUSIC is not None:
-        MUSIC.set(on)
-    return 'music %s' % ('on' if on else 'off')
+        MUSIC.set(want)
+    voice_set(rx)
+    return 'music %s' % ('on' if want else 'off')
+
+
+def navi_set(rx, want):
+    """The MENU switch, live: directions over the car's own source."""
+    os.environ['X15_NAVI'] = '1' if want else '0'
+    if MUSIC is not None:
+        MUSIC.set_navi(want)
+    voice_set(rx)
+    return 'directions %s' % ('on' if want else 'off')
+
+
+def calls_start(outdir):
+    """CALL_KEYS=1: the phone's calls over iAP2, for CALL and END on the wheel; before the first identification. What it
+    declares was never seen accepted by a phone and may cost the whole session, so a fuse (call_keys.txt beside the
+    settings) says how far the first try came: "sent" and nothing after it, or "rejected" = never tried again."""
+    global CALLS
+    if CALLS is not None or not on('CALL_KEYS') or not outdir:
+        return
+    import cp_siri
+    import x6_carplay as X6
+    fuse = os.path.join(outdir, 'call_keys.txt')
+
+    def note(word):
+        if word == 'sent' and _read(fuse) == 'works':
+            return
+        f = open(fuse, 'w')
+        f.write(word + '\n')
+        f.close()
+
+    def send(msgid, body):
+        if X6.IDENTIFIED[0] != 'calls':
+            return False
+        X6.OUTBOX.append((msgid, body))
+        return True
+    was = _read(fuse)
+    if was not in (None, '', 'works'):
+        A.log('calls: CALL and END stay the car\'s: the try before this one ended with "%s" (%s)' % (was, fuse))
+        return
+    CALLS = cp_siri.Calls(send)
+    CALLS.note = note
+    X6.CALL_STATE, X6.CALL_STATE_BODY = CALLS.on_iap2, CALLS.start_body()
+    X6.CALL_CONTROL, X6.CALL_TRIED = True, note
+
+
+def wheel_wants(ready=lambda: False):
+    """What the wheel's buttons are for now (cpkeys)."""
+    out = {'mute': 0, 'media': 0, 'call': 0}
+    if MUSIC is not None:
+        out['mute'], out['media'] = MUSIC.mute_mode(), int(MUSIC.holds())
+    if CALLS is not None:
+        import x6_carplay as X6
+        took = X6.IDENTIFIED[0] == 'calls'
+        if took and CALLS.note is not None and ready():
+            CALLS.note('works')                  # the whole session came up with it
+            CALLS.note = None
+        out['call'] = int(took and CALLS.busy())
+        if MUSIC is not None:
+            MUSIC.show(CALLS.ringing())
+    return out
 
 
 def siri_start(rx):
-    """X15_SIRI=1: Siri on the voice button (cp_siri.py, spec 80 section 12) for this receiver; else None. Never
-    raises: without it the button stays the car's and Siri is as silent as before."""
+    """Two-way voice and the wheel's buttons (cp_siri.py, spec 80 section 12) for this receiver, when any of the sound
+    switches is on; else None. Never raises: without it the buttons stay the car's and Siri is as silent as before."""
     global SIRI
-    if os.environ.get('X15_SIRI', '0') != '1' or SIRI is not None:
+    if not (on('SIRI') or on('MUSIC') or on('NAVI')) or SIRI is not None:
         return SIRI
     try:
         p = os.path.dirname(HERE)
@@ -1256,21 +1359,26 @@ def siri_start(rx):
                             speech=lambda on: MUSIC is not None and MUSIC.speech(on), log=A.log,
                             hold_ms=common.env_int('SIRI_HOLD_MS', 500, 200, 900),
                             duplex=common.env_int('SIRI_DUPLEX', 0, 0, 1),
-                            outdir=common.env_str('TMP', '/tmp/g80x15'))
+                            outdir=common.env_str('TMP', '/tmp/g80x15'),
+                            on=on('SIRI'), sound=on('SIRI') or on('MUSIC'), extra=lambda: wheel_wants(rx.siri_ready), press=rx.wheel)
         A.log('siri: %s' % ('on' if SIRI is not None else 'not available'))
     except Exception as e:
         A.log('siri: unavailable: %r' % (e,))
     return SIRI
 
 
-def siri_set(rx, on):
-    """The MENU switch, live."""
-    os.environ['X15_SIRI'] = '1' if on else '0'
+def voice_set(rx):
     if SIRI is not None:
-        SIRI.set(on)
-    elif on:
+        SIRI.set(on('SIRI'), on('SIRI') or on('MUSIC'))
+    else:
         siri_start(rx)
-    return 'siri %s' % ('on' if on and SIRI is not None else 'not available' if on else 'off')
+
+
+def siri_set(rx, want):
+    """The MENU switch, live."""
+    os.environ['X15_SIRI'] = '1' if want else '0'
+    voice_set(rx)
+    return 'siri %s' % ('on' if want and SIRI is not None else 'not available' if want else 'off')
 
 
 def siri_stop():
@@ -1372,6 +1480,10 @@ if __name__ == '__main__':
         if _relay is not None:
             import x6_carplay as _X6
             _X6.ROUTE_GUIDANCE = _relay.on_iap2
+        try:
+            calls_start(common.env_str('HUD_DUMP', ''))
+        except Exception as _e:
+            A.log('calls: unavailable: %r' % (_e,))
         if music_relay() is not None:
             import cp_music as _cm
             import x6_carplay as _X6

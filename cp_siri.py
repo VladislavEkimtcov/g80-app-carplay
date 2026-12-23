@@ -1,13 +1,16 @@
 # -*- coding: utf-8 -*-
-"""CarPlay's Siri on the steering wheel's voice button, through the car's microphone and speakers (spec 80 section 12).
+"""Two-way voice through the car's microphone and speakers (Siri, phone calls, voice apps), and the steering wheel's
+buttons for CarPlay (spec 80 section 12).
 
     voice button --> lib/cpkeys (held = Siri, pressed = the car's own voice command) --> Siri --requestSiri--> iPhone
-    iPhone --SETUP type 100 speechRecognition--> Siri --> lib/cpsiri (speakers plughw:0,0, microphone hw:1,0,3)
-                                                 Siri --> cp_snd.py (meego) --> MICOM 0x0112 01: the car's voice channel
+    iPhone --SETUP type 100 with input--> Siri --> lib/cpsiri (speakers plughw:0,0, microphone hw:1,0,3, echo out)
+                                          Siri --> cp_snd.py (meego) --> MICOM 0x0112 01: the car's voice channel
+    SEEK, MUTE, CALL, END --> lib/cpkeys --> Siri --> the receiver (song keys, directions off, iAP2 call control)
 
-Everything here runs only while a CarPlay session is live and MENU > "Siri on voice button" is on. The button goes
-back to the car when the session ends, when the switch is off, during a call or the car's own voice command, and when
-any helper is missing. Siri opened on the iPhone or by "Hey Siri" uses the same path without the button.
+Everything here runs only while a CarPlay session is live. The sound path is there with "Enable audio relay" or "Siri
+on voice button" (`sound`), the voice button's hold only with the second (`on`). The buttons go back to the car when
+the session ends, when the switches are off, during the car's own call or voice command, and when any helper is
+missing. Siri opened on the iPhone or by "Hey Siri" uses the same path without the button.
 
 Head unit Python 2.6; also Python 3. Host tests (test_cp_siri.py) drive Siri with a fake clock and fake helpers.
 """
@@ -28,7 +31,7 @@ import cp_tp  # noqa: E402
 LineProc = cp_music.LineProc
 PCM_16K_MONO = 0x10                      # the AirPlay audioFormat bit
 PREWARM, DOWN, UP = 1, 2, 3              # requestSiri's siriAction
-PLAYER = 'exec aplay -q -D %s -t raw -f S16_LE -r 16000 -c 1 --buffer-time=120000 --period-time=20000'
+PLAYER = 'exec aplay -q -D %s -t raw -f S16_LE -r 48000 -c 2 --buffer-time=120000 --period-time=20000'
 # as AppVR opens it: stereo, 1024 frames at a time
 RECORDER = 'exec arecord -q -D %s -t raw -f S16_LE -r 16000 -c 2 --period-size=1024 --buffer-size=8192'
 MIC_STATUS = '/proc/asound/card1/pcm0c/sub3/status'
@@ -36,9 +39,81 @@ MIC_STATUS = '/proc/asound/card1/pcm0c/sub3/status'
 MIC_CH = (0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08)
 
 
-def is_siri(meta):
-    return (meta.get('type') == 100 and meta.get('audioType') == 'speechRecognition' and bool(meta.get('input'))
-            and meta.get('audioFormat') == PCM_16K_MONO)
+def is_talk(meta):
+    """A stream both ways: 'siri', 'call' (telephony, and whatever else asks for the microphone), or None."""
+    if meta.get('type') != 100 or not meta.get('input') or meta.get('audioFormat') != PCM_16K_MONO:
+        return None
+    return 'siri' if meta.get('audioType') == 'speechRecognition' else 'call'
+
+
+class Calls(object):
+    """The phone's own calls as it tells them (iAP2 CallStateUpdate 0x4155), and the answers to them."""
+    UPDATE, ACCEPT, END = 0x4155, 0x415B, 0x415C
+    SENDING, RINGING, CONNECTING, ACTIVE, HELD = 1, 2, 3, 4, 5
+
+    def __init__(self, send=None, clock=time.time):
+        self.send = send                         # send(msgid, body) -> bool; None = the phone did not allow it
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.calls = {}                          # uuid -> [name, status, direction]
+        self.last = None
+        self.note = None                         # x15_live's fuse
+
+    @staticmethod
+    def start_body():
+        """StartCallStateUpdates (0x4154): number, name, status, direction, call id."""
+        return [x for i in (0, 1, 2, 3, 4) for x in (0, 4, 0, i)]
+
+    def on_iap2(self, msgid, plist):
+        if msgid != self.UPDATE:
+            return
+        p = dict([(k, bytes(bytearray(v))) for k, v in plist])
+
+        def text(k):
+            return p[k].split(b'\x00')[0].decode('utf-8', 'replace') if k in p else None
+        self.lock.acquire()
+        try:
+            uid = text(4) or self.last or u''
+            c = self.calls.setdefault(uid, [u'', None, None])
+            self.last = uid
+            c[0] = text(1) or c[0] or text(0) or u''
+            for i, k in ((1, 2), (2, 3)):
+                if p.get(k):
+                    c[i] = bytearray(p[k])[0]
+            if c[1] in (0, 6, None) or len(self.calls) > 8:
+                self.calls.pop(uid, None)
+        finally:
+            self.lock.release()
+
+    def _any(self, *states):
+        self.lock.acquire()
+        try:
+            return [c for c in self.calls.values() if c[1] in states]
+        finally:
+            self.lock.release()
+
+    def clear(self):
+        self.lock.acquire()
+        self.calls = {}
+        self.lock.release()
+
+    def ringing(self):
+        """The name (or number) of who is calling, u'' if not known; None = nobody."""
+        got = [c for c in self._any(self.RINGING) if c[2] != 2]
+        return got[0][0] if got else None
+
+    def busy(self):
+        """CALL and END on the wheel are the phone's."""
+        return self.send is not None and bool(self._any(self.SENDING, self.RINGING, self.CONNECTING, self.ACTIVE, self.HELD))
+
+    def key(self, name):
+        """A press of CALL or END -> what was done."""
+        if self.send is None:
+            return 'not possible'
+        action = [0, 5, 0, 0, 0]                 # parameter 0, one byte 0: accept / end; the call id may be left out
+        if name == 'call':
+            return self.send(self.ACCEPT, action) and 'answered' if self.ringing() is not None else 'nobody is calling'
+        return self.send(self.END, action) and 'ended' if self.busy() else 'no call'
 
 
 def peer_address(peer):
@@ -62,17 +137,23 @@ class Siri(object):
     KEEP_S = 5.0                         # cp_snd closes the channel 15 s after the last word from here
     BEAT_S = 1.0
     MIC_TRIES = 3
+    WORDS = ('next', 'prev', 'call', 'end')
     KEY_WAIT = (2.0, 10.0, 60.0)         # between two tries to take the button
 
     def __init__(self, keys, audio, snd, source=None, ask=None, ready=None, speech=None, log=None, clock=time.time,
-                 on=True):
+                 on=True, sound=None, extra=None, press=None):
         self.keys, self.audio, self.snd, self.source = keys, audio, snd, source
         self.ask = ask or (lambda action: False)
         self.ready = ready or (lambda: True)
         self.speech = speech or (lambda on: None)
         self.log_out = log or (lambda s: None)
         self.clock = clock
-        self.on = on
+        self.on = on                     # the voice button's hold is Siri's
+        self.sound = on if sound is None else sound      # the phone's two-way streams are played
+        self.extra = extra or (lambda: {})               # what cpkeys is to know besides: {'mute': 0..2, 'media': 0|1, 'call': 0|1}
+        self.press = press or (lambda name, down: None)  # next, prev, call, end, mute
+        self.told = {}
+        self.kind = None                 # the open stream: siri or call
         self.lock = threading.RLock()
         self.cv = threading.Condition(self.lock)
         self.events = collections.deque(maxlen=400)
@@ -95,7 +176,7 @@ class Siri(object):
         self.mic_again = None
         self.stats = {}
         self.stopped = False
-        self.count = {'holds': 0, 'taps': 0, 'streams': 0, 'silent': 0, 'errors': 0}
+        self.count = {'holds': 0, 'taps': 0, 'streams': 0, 'calls': 0, 'presses': 0, 'silent': 0, 'errors': 0}
 
     def log(self, s):
         self.events.append('%8.2f %s' % (self.clock() - self.t0, s))
@@ -105,6 +186,12 @@ class Siri(object):
         if state != self.state:
             self.log('%s -> %s' % (self.state, state))
         self.state, self.state_at = state, self.clock()
+
+    def _tell(self, what, n):
+        """One of cpkeys' settings, when it changes."""
+        if self.told.get(what) != int(n):
+            self.told[what] = int(n)
+            self.keys.put('%s %d' % (what, int(n)))
 
     # -- the car's voice channel, the microphone, the speakers
     def _begin(self, arm=True):
@@ -123,7 +210,7 @@ class Siri(object):
         self.kept_at = now
         self.mic_fails = 0
         self.mic_again = None
-        self.keys.put('siri 1')
+        self._tell('siri', arm or self.kind == 'siri')
         if arm:
             self.audio.put('arm')
         return True
@@ -133,45 +220,52 @@ class Siri(object):
         if self.state != 'idle':
             st = self.stats
             self.log('stream: %s' % ' '.join(['%s=%s' % (k, st.get(k, '-')) for k in (
-                'form', 'left', 'right', 'out_rms', 'out_peak', 'gain', 'sent', 'senderr', 'muted', 'm_under', 'pkts',
-                'bad', 'lost', 'under')]))
+                'call', 'form', 'left', 'right', 'out_rms', 'out_peak', 'gain', 'sent', 'senderr', 'muted', 'm_under', 'pkts',
+                'bad', 'lost', 'under', 'echo', 'delay', 'gone', 'leak')]))
             self.audio.put('close')
         if self.mix:
             self.mix = False
             self.sent.append((0, self.clock()))
             self.snd.put('mix 0')
             self.speech(False)
-        self.keys.put('siri 0')
+        self._tell('siri', 0)
+        self.kind = None
         self.go('idle')
 
     # -- from the receiver
     def open_stream(self, meta, key, timeout=1.0):
-        """The phone's Siri stream -> cpsiri's UDP port, or None (not Siri, or no way: the receiver drains it)."""
-        if not is_siri(meta):
+        """The phone's two-way stream -> cpsiri's UDP port, or None (not one, or no way: the receiver drains it)."""
+        kind = is_talk(meta)
+        if kind is None:
+            if meta.get('input'):
+                self.log('a stream with a microphone we cannot serve: type %s %s format %s' % (
+                    meta.get('type'), meta.get('audioType'), meta.get('audioFormat')))
             return None
         self.lock.acquire()
         try:
             to = peer_address(meta.get('peer'))
             port, in_key = meta.get('dataPort'), meta.get('in_key')
-            if not self.on or self.stopped:
+            if not self.sound or self.stopped:
                 return None
             if to is None or not port or not in_key:
                 self.log('the phone gave no microphone port (%r %r): not played' % (to, port))
                 return None
+            self.kind = kind
             if not self._begin(arm=False):
                 self.log('cpsiri does not run: not played')
                 return None
             self.port = None
-            self.audio.put('open %s %s %s %d %d' % (cp_tp.hexs(key), cp_tp.hexs(in_key), to[0], to[1], int(port)))
+            self.audio.put('open %s %s %s %d %d%s' % (cp_tp.hexs(key), cp_tp.hexs(in_key), to[0], to[1], int(port),
+                                                      ' call' if kind == 'call' else ''))
             end = time.time() + timeout
             while self.port is None and time.time() < end and self.audio.alive():
                 self.cv.wait(0.05)
-            self.log('Siri\'s stream: port %s' % self.port)
+            self.log('%s stream (%s): port %s' % (kind, meta.get('audioType'), self.port))
             if not self.port:
                 self.count['errors'] += 1
                 self._end()
                 return None
-            self.count['streams'] += 1
+            self.count['streams' if kind == 'siri' else 'calls'] += 1
             self.go('open')
             return self.port
         finally:
@@ -186,14 +280,17 @@ class Siri(object):
         finally:
             self.lock.release()
 
-    def set(self, on):
-        """The menu's switch, live."""
+    def set(self, on, sound=None):
+        """The menu's switches, live: the voice button, the sound path."""
+        sound = on if sound is None else sound
         self.lock.acquire()
         try:
-            self.log('switched %s' % ('on' if on else 'off'))
-            self.on = on
-            self.key_fails, self.key_at = 0, None
-            if not on:
+            self.log('button %s, sound %s' % ('on' if on else 'off', 'on' if sound else 'off'))
+            self.on, self.sound = on, sound
+            self.key_fails = 0
+            if not self.keys.alive():
+                self.key_at = self.clock() if self.live else None
+            if not sound:
                 self._end()
         finally:
             self.lock.release()
@@ -207,9 +304,21 @@ class Siri(object):
             if line == 'pre':
                 self.ask(PREWARM)
                 return
+            w = line.split()
+            if w[:1] == ['mute'] or (len(w) == 2 and w[0] in self.WORDS and w[1] in ('0', '1')):
+                down = w[1:] != ['0']
+                self.count['presses'] += down
+                if down:
+                    self.log('button: %s' % w[0])
+                try:
+                    self.press(w[0], down)
+                except Exception as e:
+                    self.log('button %s: %r' % (line, e))
+                return
             self.log('button: %s' % line)
             if line == 'ready':
                 self.taken = True
+                self.told = {}                   # a new cpkeys knows nothing yet
                 self.key_fails = 0
             elif line == 'hold':
                 self.held = True
@@ -304,7 +413,8 @@ class Siri(object):
             self.log('the car: channel 0x%02x %s' % (ch, 'open' if val else 'closed'))
 
     def _live(self, now):
-        want = self.on and self.ready()
+        more = self.extra()
+        want = (self.on or self.sound or bool(more.get('mute'))) and self.ready()
         if want and not self.live:
             self.live = True
             self.busy.clear()
@@ -342,10 +452,16 @@ class Siri(object):
                 self.polled_at = now
                 self._car(now)
             passing = bool(self.busy)
-            if passing != self.passing or now - self.beat_at >= self.BEAT_S:
-                self.passing, self.beat_at = passing, now
-                self.keys.put('pass %d' % passing)
-                self.keys.put('siri %d' % (self.state != 'idle'))
+            if now - self.beat_at >= self.BEAT_S:
+                self.beat_at, self.told = now, {}        # all of it once a second: that is the heartbeat, too
+            if passing != self.passing:
+                self.passing = passing
+            self._tell('pass', passing)
+            self._tell('siri', self.state == 'ask' or (self.state != 'idle' and self.kind == 'siri'))
+            self._tell('voice', self.on)
+            more = self.extra()
+            for what in ('mute', 'media', 'call'):
+                self._tell(what, more.get(what, 0))
             s = self.state
             if s != 'idle' and now - self.kept_at >= self.KEEP_S:
                 self.kept_at = now
@@ -366,7 +482,8 @@ class Siri(object):
             self.lock.release()
 
     def summary(self):
-        return 'siri: holds %(holds)d taps %(taps)d streams %(streams)d unanswered %(silent)d errors %(errors)d' % \
+        return 'siri: holds %(holds)d taps %(taps)d streams %(streams)d calls %(calls)d buttons %(presses)d ' \
+            'unanswered %(silent)d errors %(errors)d' % \
             self.count
 
     def stop(self, dump=None):
@@ -394,7 +511,8 @@ class Siri(object):
 
 
 def make(cpsiri, cpkeys, ask, ready, speech=None, log=None, hold_ms=500, duplex=0, outdir=None, snd_cmd=None,
-         keys_cmd=None, player=None, recorder=None, mic_status=MIC_STATUS, clock_ioctl=1, source=None, on=True):
+         keys_cmd=None, player=None, recorder=None, mic_status=MIC_STATUS, clock_ioctl=1, source=None, on=True, sound=None,
+         extra=None, press=None):
     """Siri with its real helpers and a timer thread; None when it cannot work here."""
     log = log or (lambda s: None)
     cmd = snd_cmd or cp_music.snd_command()
@@ -414,7 +532,8 @@ def make(cpsiri, cpkeys, ask, ready, speech=None, log=None, hold_ms=500, duplex=
     audio = LineProc('cpsiri', args, None, lambda s: box[0].on_audio(s), log, err('cpsiri.err'))
     snd = LineProc('cp_snd', cmd[0], cmd[1], lambda s: box[0].on_snd(s), log)
     # only what is opened from now on counts: an old "open" in the log may be from before a restart
-    s = Siri(keys, audio, snd, source or cp_music.SourceLog(back=0), ask, ready, speech, log, on=on)
+    s = Siri(keys, audio, snd, source or cp_music.SourceLog(back=0), ask, ready, speech, log, on=on,
+             sound=sound, extra=extra, press=press)
     box.append(s)
 
     def run():

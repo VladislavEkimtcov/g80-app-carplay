@@ -1,21 +1,30 @@
-/* cpkeys: the steering wheel's voice button, held = CarPlay's Siri, pressed = the car's own voice command
- * (spec 80 section 12).
+/* cpkeys: the steering wheel's buttons for CarPlay (spec 80 section 12). Voice: held = CarPlay's Siri, pressed = the
+ * car's own voice command. MUTE: held, or pressed while a direction is spoken = directions off or on. SEEK while
+ * CarPlay is the car's source: the phone's next / previous. CALL and END while the phone's own call rings or runs.
  *
  * UISM starts the factory voice recognition on the button's DOWN edge, so a hold can only be told from a press by
  * holding the press back. This process grabs the car's button device (EVIOCGRAB) and puts a uinput stand-in in front
  * of Xorg. Every other key goes through at once, unchanged.
  *
  *   cpkeys [--buttons DEV] [--uinput DEV] [--voice 59] [--long 76] [--hold-ms 500] [--pre-ms 250]
- *   cpkeys --sim        the decisions alone (host tests): "T key CODE VAL" | "T siri 0|1" | "T pass 0|1" | "T tick"
+ *   cpkeys --sim        the decisions alone (host tests): "T key CODE VAL" | "T tick" | "T COMMAND N" (as on stdin)
  *   cpkeys --version
  *
  * stdin, one command per line (its end = give the buttons back and quit):
  *   siri 1|0     Siri is open: every voice press is Siri's, from its down edge
  *   pass 1|0     the car is using its microphone (call, own voice command): every key goes to the car
+ *   voice 1|0    0 = the voice button is the car's alone (from the start: 1)
+ *   mute 0|1|2   1 = MUTE held is ours; 2 = a direction is spoken now: a press is ours too (from the start: 0)
+ *   media 1|0    SEEK is ours (from the start: 0)
+ *   call 1|0     CALL and END are ours (from the start: 0)
  *   hb           the receiver lives (once a second; none for 6 s: every key goes to the car until the next one)
  *   quit
- * stdout: ready | pre | hold | up | tap | error TEXT
+ * stdout: ready | pre | hold | up | tap | mute | next 1|0 | prev 1|0 | call 1|0 | end 1|0 | error TEXT
  *   pre = held for 250 ms, hold = this press is Siri's (now down), up = its release, tap = a short press, sent on
+ *   A release always goes the way its press went.
+ *
+ * Codes (docs/56): 59, 76, 16 and 17 were seen on the car; 61 to 65 follow from the factory's table, whose 59 was
+ * right. A wrong one costs nothing: that key keeps doing what the car does with it.
  *
  * It must never cost the driver a button: the grab is taken only when Xorg reads the stand-in and no key is held; it
  * is given back only when no key is held (3 s at most); alarm() ends the process if its loop hangs, and the kernel
@@ -38,11 +47,27 @@
 enum { V_IDLE, V_WAIT, V_SIRI, V_PASS };
 #define TAP_GAP_MS 60                   /* a sent-on press is this long (the car's own: 102 ms) */
 
+#define K_CALL 61
+#define K_END 62
+#define K_MUTE 63
+
+/* the keys that are ours or the car's as a whole: from their press to their release */
+enum { G_MEDIA, G_CALL };
+static const struct { int code, group; const char *down, *up; } PLAIN[] = {
+    { 16, G_MEDIA, "next 1", "next 0" }, { 64, G_MEDIA, "next 1", "next 0" },
+    { 17, G_MEDIA, "prev 1", "prev 0" }, { 65, G_MEDIA, "prev 1", "prev 0" },
+    { K_CALL, G_CALL, "call 1", "call 0" }, { K_END, G_CALL, "end 1", "end 0" },
+};
+#define N_PLAIN ((int)(sizeof PLAIN / sizeof PLAIN[0]))
+
 typedef struct {
     int voice, longk, hold_ms, pre_ms;
-    int siri, pass;
+    int siri, pass, voice_on, mute_on, media, call;
     int v, pre_said, long_down;
     int64_t t0, up_at;                  /* up_at: when a sent-on press is released, 0 = none */
+    int m;                              /* MUTE: V_IDLE, V_WAIT, V_SIRI = ours, V_PASS */
+    int64_t mt0, mup_at;
+    int taken[N_PLAIN];
 } logic_t;
 
 static void (*emit)(int code, int val);
@@ -56,13 +81,81 @@ static void tap_end(logic_t *g)
     }
 }
 
+static void mute_end(logic_t *g)
+{
+    if (g->mup_at) {
+        g->mup_at = 0;
+        emit(K_MUTE, 0);
+    }
+}
+
+static void mute_tick(logic_t *g, int64_t now)
+{
+    if (g->mup_at && now >= g->mup_at)
+        mute_end(g);
+    if (g->m != V_WAIT)
+        return;
+    if (g->pass) {
+        g->m = V_PASS;
+        emit(K_MUTE, 1);
+    } else if (now - g->mt0 >= g->hold_ms) {
+        g->m = V_SIRI;
+        say("mute");
+    }
+}
+
+static void on_mute(logic_t *g, int val, int64_t now)
+{
+    if (val == 1) {
+        mute_end(g);
+        if (g->pass || !g->mute_on) {
+            g->m = V_PASS;
+            emit(K_MUTE, 1);
+        } else if (g->mute_on == 2) {
+            g->m = V_SIRI;
+            say("mute");
+        } else {
+            g->m = V_WAIT;
+            g->mt0 = now;
+        }
+    } else if (val == 0) {
+        int was = g->m;
+        g->m = V_IDLE;
+        if (was == V_WAIT) {            /* the car's own mute, as long as the press was */
+            emit(K_MUTE, 1);
+            g->mup_at = now + TAP_GAP_MS;
+        } else if (was == V_PASS)
+            emit(K_MUTE, 0);
+    } else if (g->m == V_PASS)
+        emit(K_MUTE, val);
+}
+
+static int on_plain(logic_t *g, int code, int val)      /* 1 = it is not the car's */
+{
+    for (int i = 0; i < N_PLAIN; i++) {
+        if (PLAIN[i].code != code)
+            continue;
+        if (val == 1)
+            g->taken[i] = !g->pass && (PLAIN[i].group == G_MEDIA ? g->media : g->call);
+        if (!g->taken[i])
+            return 0;
+        if (val != 2)
+            say(val ? PLAIN[i].down : PLAIN[i].up);
+        if (val == 0)
+            g->taken[i] = 0;
+        return 1;
+    }
+    return 0;
+}
+
 static void on_tick(logic_t *g, int64_t now)
 {
+    mute_tick(g, now);
     if (g->up_at && now >= g->up_at)
         tap_end(g);
     if (g->v != V_WAIT)
         return;
-    if (g->pass) {                      /* a call came in: the press is the car's after all */
+    if (g->pass || !g->voice_on) {      /* a call came in: the press is the car's after all */
         g->v = V_PASS;
         emit(g->voice, 1);
         return;
@@ -81,20 +174,25 @@ static void on_key(logic_t *g, int code, int val, int64_t now)
 {
     on_tick(g, now);
     if (code == g->longk) {             /* the MICOM's "held" pulse: it opens Bluetooth Siri in the car */
-        int ours = g->v == V_SIRI || g->v == V_WAIT || (g->siri && !g->pass);
+        int ours = g->v == V_SIRI || g->v == V_WAIT || (g->siri && !g->pass && g->voice_on);
         if (val ? ours : !g->long_down)
             return;                     /* and a release goes the way its press went */
         g->long_down = val != 0;
         emit(code, val);
         return;
     }
+    if (code == K_MUTE) {
+        on_mute(g, val, now);
+        return;
+    }
     if (code != g->voice) {
-        emit(code, val);
+        if (!on_plain(g, code, val))
+            emit(code, val);
         return;
     }
     if (val == 1) {
         tap_end(g);
-        if (g->pass) {
+        if (g->pass || !g->voice_on) {
             g->v = V_PASS;
             emit(code, 1);
         } else if (g->siri) {
@@ -120,6 +218,18 @@ static void on_key(logic_t *g, int code, int val, int64_t now)
     } else if (g->v == V_PASS) {
         emit(code, val);
     }
+}
+
+/* "NAME N": what the receiver says about the keys. 1 = done, 0 = not one of these. */
+static int setting(logic_t *g, const char *name, int n)
+{
+    int *to = !strcmp(name, "siri") ? &g->siri : !strcmp(name, "pass") ? &g->pass : !strcmp(name, "voice") ? &g->voice_on :
+              !strcmp(name, "mute") ? &g->mute_on : !strcmp(name, "media") ? &g->media : !strcmp(name, "call") ? &g->call :
+              NULL;
+    if (!to || n < 0 || n > (to == &g->mute_on ? 2 : 1))
+        return 0;
+    *to = n;
+    return 1;
 }
 
 static void say_out(const char *s)
@@ -162,10 +272,8 @@ static int sim(logic_t *g)
             on_tick(g, t);
         if (!strcmp(c, "key") && n == 4)
             on_key(g, a, b, t);
-        else if (!strcmp(c, "siri") && n == 3)
-            g->siri = a;
-        else if (!strcmp(c, "pass") && n == 3)
-            g->pass = a, on_tick(g, t);
+        else if (n == 3 && setting(g, c, a))
+            on_tick(g, t);
         fflush(stdout);
     }
     return 0;
@@ -200,7 +308,11 @@ static int64_t next_ms(const logic_t *g, int64_t now)       /* until on_tick has
         w = g->t0 + (g->pre_said ? g->hold_ms : g->pre_ms) - now;
     if (g->up_at && (w < 0 || g->up_at - now < w))
         w = g->up_at - now;
-    return (g->v == V_WAIT || g->up_at) && w < 0 ? 0 : w;
+    if (g->mup_at && (w < 0 || g->mup_at - now < w))
+        w = g->mup_at - now;
+    if (g->m == V_WAIT && (w < 0 || g->mt0 + g->hold_ms - now < w))
+        w = g->mt0 + g->hold_ms - now;
+    return (g->v == V_WAIT || g->up_at || g->m == V_WAIT || g->mup_at) && w < 0 ? 0 : w;
 }
 
 static void put(int type, int code, int val)
@@ -357,13 +469,14 @@ static int commands(logic_t *g, int64_t now, int64_t *hb)
     while ((e = strchr(p, '\n'))) {
         *e = 0;
         *hb = now;
-        if (!strcmp(p, "siri 1") || !strcmp(p, "siri 0"))
-            g->siri = p[5] - '0';
-        else if (!strcmp(p, "pass 1") || !strcmp(p, "pass 0"))
-            g->pass = p[5] - '0';
-        else if (!strcmp(p, "quit"))
+        char *sp = strchr(p, ' ');
+        if (!strcmp(p, "quit"))
             return 0;
-        else if (strcmp(p, "hb"))
+        if (sp && sp[1] >= '0' && sp[1] <= '9' && !sp[2]) {
+            *sp = 0;
+            if (!setting(g, p, sp[1] - '0'))
+                say_out("error bad command");
+        } else if (strcmp(p, "hb"))
             say_out("error bad command");
         p = e + 1;
     }
@@ -433,7 +546,7 @@ static int run(logic_t *g, const char *buttons, const char *uinput)
         if (alone)
             g->pass = 1;                /* nobody to answer: the car gets every key */
         on_tick(g, now);
-        if (end && ((!any_down() && !g->up_at) || now >= end))
+        if (end && ((!any_down() && !g->up_at && !g->mup_at) || now >= end))
             break;
         int64_t w = next_ms(g, now);
         if (w < 0 || w > 500)
@@ -478,12 +591,12 @@ int main(int argc, char **argv)
     const char *buttons = "/dev/input/micom/buttons", *uinput = "/dev/uinput";
     int simulate = 0, bad = 0;
     memset(&g, 0, sizeof g);
-    g.voice = 59, g.longk = 76, g.hold_ms = 500, g.pre_ms = 250;
+    g.voice = 59, g.longk = 76, g.hold_ms = 500, g.pre_ms = 250, g.voice_on = 1;
     say = say_out;
     for (int i = 1; i < argc && !bad; i++) {
         const char *v = i + 1 < argc ? argv[i + 1] : NULL;
         if (!strcmp(argv[i], "--version")) {
-            puts("cpkeys 1");
+            puts("cpkeys 2");
             return 0;
         }
         if (!strcmp(argv[i], "--sim")) {

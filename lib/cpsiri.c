@@ -1,7 +1,8 @@
-/* cpsiri: CarPlay Siri's sound, both ways (spec 80 section 12).
+/* cpsiri: two-way voice with the phone: Siri, calls, voice apps (spec 80 section 12).
  *
- *   phone --type 100 speechRecognition, RTP--> decrypt --> aplay  (plughw:0,0, 16 kHz mono)  --> car speakers
- *   phone <--RTP, encrypted-- 20 ms packets <-- left channel <-- arecord (hw:1,0,3, 16 kHz stereo) <-- car microphone
+ *   phone --type 100, 16 kHz mono, RTP--> decrypt --> 48 kHz stereo --> aplay (plughw:0,0) --> car speakers
+ *                                                          | (cpdsp: what the speakers said)      | (air)
+ *   phone <--RTP, encrypted-- 20 ms packets <-- echo out <-- left channel <-- arecord (hw:1,0,3) <-- microphone
  *
  * Its own process, so that a recorder stuck in the driver can never hold up the music or the receiver. The device
  * settings are the factory voice recognition's (AppVR: S16_LE, 16000 Hz, stereo, period 1024, the first 3 reads
@@ -9,18 +10,20 @@
  *
  *   packet = [RTP 12][ciphertext][tag 16][nonce 8 LE], ChaCha20-Poly1305, AAD = RTP bytes 4..12, payload S16_BE
  *
- *   cpsiri --player CMD --recorder CMD [--mic-status PATH] [--clock 1] [--duplex 1] [--no-dsp] [--ssrc HEX]
+ *   cpsiri --player CMD --recorder CMD [--mic-status PATH] [--clock 1] [--duplex 1] [--aec 0] [--no-dsp] [--ssrc HEX]
  *   cpsiri --version | --vector (one packet with fixed numbers, for the tests)
  *
  * stdin, one command per line (its end = quit):
  *   arm                               microphone and speaker open, nothing is sent yet (the button is held)
- *   open OUTKEY INKEY ADDR SCOPE PORT  the phone's stream: its two keys, its address and its microphone port -> "port N"
+ *   open OUTKEY INKEY ADDR SCOPE PORT [call]  the phone's stream: its two keys, its address and its microphone port
+ *                                     -> "port N"; call = people are talking, not Siri
  *   listen                            the button was pressed: the microphone is open whatever Siri is saying
  *   close                             the stream is over: the microphone closes now, the speaker when it has said all
  *   quit
  * stdout: port N | error TEXT | mic start | mic ok FORM | mic end RC | player start | player end RC | st KEY=VALUE ...
  *
- * There is no echo canceller: while Siri speaks (not during its short chimes) the phone gets silence.
+ * The car cancels no echo for us, so cpdsp does. Until it has learned the car (some 5 s of speech, once per session)
+ * the phone gets silence while the other side speaks (not during Siri's short chimes); then both may talk at once.
  * --clock 1 sends the one ioctl AppVR sends before it records (_IO('t', 27): the codec clock for 16/48 kHz).
  */
 #define _GNU_SOURCE
@@ -49,11 +52,14 @@ int cp_aead_decrypt(const uint8_t key[32], const uint8_t nonce[12], const uint8_
 void cp_aead_encrypt(const uint8_t key[32], const uint8_t nonce[12], const uint8_t *aad, uint32_t aad_len,
                      const uint8_t *pt, uint32_t pt_len, uint8_t *out);
 
+#include "cpdsp.h"
 #include "cperr.h"
 
 #define RATE 16000
 #define FRAME 320                       /* 20 ms, one packet to the phone */
 #define BLOCK 160                       /* 10 ms to the player */
+#define UP 3                            /* the player gets 48 kHz: no guess of its own between the samples */
+#define UP_TAPS 16                      /* per output sample */
 #define MIC_CHUNK 1024                  /* frames the driver hands over at once */
 #define MIC_DROP (3 * MIC_CHUNK)        /* the factory throws the first 3 reads away */
 #define RING RATE                       /* 1 s */
@@ -64,6 +70,7 @@ void cp_aead_encrypt(const uint8_t key[32], const uint8_t nonce[12], const uint8
 #define OUT_DELAY_MS 250                /* pipe + aplay's buffer: when a block written now has been heard */
 #define LOUD_RMS 150.0f                 /* sound worth muting the microphone for */
 #define SPEECH_MS 900                   /* chimes are shorter than this */
+#define CALL_MS 60                      /* a person hears every bit of an echo */
 #define PAUSE_MS 400                    /* a pause in Siri's speech */
 #define CLOCK_16K 0x741b                /* _IO('t', 27), DHAVN_TTS_CLOCK_12288HZ: the only one ever sent */
 
@@ -73,7 +80,7 @@ void cp_aead_encrypt(const uint8_t key[32], const uint8_t nonce[12], const uint8
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static const char *player_cmd, *recorder_cmd, *mic_status;
-static int use_clock, duplex, no_dsp;
+static int use_clock, duplex, no_dsp, use_aec = 1;
 static uint32_t ssrc;
 
 static int64_t mono_ms(void)
@@ -129,6 +136,9 @@ static unsigned ring_get(ring_t *r, int16_t *s, unsigned n)         /* s NULL = 
 
 /* ------------------------------------------------------------------ state */
 static ring_t down, mic;
+static ring_t far;                      /* what the speakers were given, for the echo canceller; the sender takes it */
+static int call;                        /* people, not Siri */
+static cpdsp_info_t aec_now;
 static int gen;                         /* of the phone's stream: its threads end when it moves on */
 static int stream_on;
 static int sock = -1;
@@ -299,12 +309,32 @@ static void dsp(dsp_t *d, const int16_t *in, int16_t *out)
 
 static int speaking(int64_t now)        /* mu held: Siri's voice is in the car now (its chimes do not count) */
 {
-    return !duplex && loud_to && now < loud_to + 120 && loud_to - loud_from > SPEECH_MS;
+    return !duplex && !aec_now.ready && loud_to && now < loud_to + 120 &&
+           loud_to - loud_from > (call ? CALL_MS : SPEECH_MS);
+}
+
+/* The canceller outlives a stream: the next one in the same car starts with what this one learned. */
+static cpdsp_t *aec;
+static pthread_mutex_t aec_mu = PTHREAD_MUTEX_INITIALIZER;      /* the sender that has it */
+
+static void aec_begin(void)
+{
+    pthread_mutex_lock(&aec_mu);
+    if (!aec && use_aec && !(aec = cpdsp_new()))
+        say("error echo canceller: memory");
+    pthread_mutex_lock(&mu);
+    far.rd = far.fill = 0;
+    memset(&aec_now, 0, sizeof aec_now);
+    int people = call;
+    pthread_mutex_unlock(&mu);
+    if (aec)
+        cpdsp_restart(aec, people ? 15 : 8);    /* a recogniser takes road noise better than bent speech */
 }
 
 static void *sender(void *arg)
 {
     int mygen = *(int *)arg;
+    aec_begin();
     int64_t t0 = mono_ms(), due = t0;
     int go = 0;
     float fade = 1.0f;
@@ -319,7 +349,8 @@ static void *sender(void *arg)
         }
         if (now - due > 200)
             due = now;                  /* the machine stood still: no burst of old packets */
-        int16_t raw[FRAME], s[FRAME];
+        int16_t raw[FRAME], s[FRAME], ref[FRAME];
+        unsigned nref, skip = 0;
         uint8_t pcm[FRAME * 2], pk[FRAME * 2 + 36], key[32];
         pthread_mutex_lock(&mu);
         if (gen != mygen || sock < 0) {
@@ -328,7 +359,8 @@ static void *sender(void *arg)
         }
         if (mic.fill > MIC_MAX) {
             mic_skip++;
-            tx_ts += ring_get(&mic, NULL, FRAME);
+            skip = ring_get(&mic, NULL, FRAME);
+            tx_ts += skip;
         }
         if (!go && mic.fill >= MIC_START)
             go = 1;
@@ -353,6 +385,28 @@ static void *sender(void *arg)
         if (mute)
             muted++;
         pthread_mutex_unlock(&mu);
+        for (;;) {
+            pthread_mutex_lock(&mu);
+            nref = ring_get(&far, ref, FRAME);
+            pthread_mutex_unlock(&mu);
+            if (!nref)
+                break;
+            if (aec)
+                cpdsp_far(aec, ref, (int)nref);
+        }
+        if (aec && skip)
+            cpdsp_skip(aec, (int)skip);
+        if (aec && real) {
+            cpdsp_info_t i;
+            memcpy(s, raw, sizeof s);
+            cpdsp_near(aec, s, raw);
+            cpdsp_info(aec, &i);
+            if (i.ready != aec_now.ready || i.locked != aec_now.locked)
+                say("echo %s delay %d gone %d", i.ready ? "cancelled" : i.locked ? "found" : "lost", i.delay_ms, i.erle_db);
+            pthread_mutex_lock(&mu);
+            aec_now = i;
+            pthread_mutex_unlock(&mu);
+        }
         if (!real)
             memset(s, 0, sizeof s);
         else if (no_dsp)
@@ -390,6 +444,7 @@ static void *sender(void *arg)
         pthread_mutex_unlock(&mu);
         due += 20;
     }
+    pthread_mutex_unlock(&aec_mu);
     return NULL;
 }
 
@@ -630,9 +685,49 @@ static int write_all(int fd, const void *b, size_t n)
     return 0;
 }
 
+/* 16 kHz mono -> 48 kHz stereo: a windowed sinc cut at 7.4 kHz, 16 taps for each of the three places */
+typedef struct {
+    float c[UP][UP_TAPS], z[UP_TAPS];
+} up_t;
+
+static void up_init(up_t *u)
+{
+    memset(u, 0, sizeof *u);
+    for (int p = 0; p < UP; p++) {
+        float sum = 0;
+        for (int k = 0; k < UP_TAPS; k++) {
+            float x = (float)(k * UP + p) - (UP * UP_TAPS - 1) / 2.0f;
+            float a = 3.14159265f * x * 2.0f * 7400.0f / (RATE * UP);
+            float w = 0.5f + 0.5f * cosf(2.0f * 3.14159265f * x / (UP * UP_TAPS));
+            sum += u->c[p][k] = (fabsf(a) < 1e-6f ? 1.0f : sinf(a) / a) * w;
+        }
+        for (int k = 0; k < UP_TAPS; k++)
+            u->c[p][k] /= sum;
+    }
+}
+
+static void up_run(up_t *u, const int16_t *in, int n, int16_t *out)
+{
+    for (int i = 0; i < n; i++) {
+        memmove(u->z + 1, u->z, sizeof u->z - sizeof u->z[0]);
+        u->z[0] = (float)in[i];
+        for (int p = 0; p < UP; p++) {
+            float y = 0;
+            for (int k = 0; k < UP_TAPS; k++)
+                y += u->c[p][k] * u->z[k];
+            int v = y > 32767.0f ? 32767 : y < -32768.0f ? -32768 : (int)lrintf(y);
+            *out++ = (int16_t)v;
+            *out++ = (int16_t)v;
+        }
+    }
+}
+
 static int play_once(void)
 {
     int fd = -1, broke = 0, told_to = 0;
+    int16_t wide[BLOCK * UP * 2];
+    up_t u;
+    up_init(&u);
     float avg = 0;
     pid_t pid = start_child(player_cmd, 1, &fd);
     if (pid > 0)
@@ -675,8 +770,10 @@ static int play_once(void)
                 loud_from = heard;
             loud_to = heard;
         }
+        ring_put(&far, s, BLOCK);
         pthread_mutex_unlock(&mu);
-        if (write_all(fd, s, BLOCK * 2) < 0) {
+        up_run(&u, s, BLOCK, wide);
+        if (write_all(fd, wide, sizeof wide) < 0) {
             broke = 1;
             break;
         }
@@ -750,7 +847,8 @@ static void close_stream(void)
     pthread_mutex_unlock(&mu);
 }
 
-static void open_stream(const char *ko, const char *ki, const char *addr, const char *scope, const char *port)
+static void open_stream(const char *ko, const char *ki, const char *addr, const char *scope, const char *port,
+                        int people)
 {
     uint8_t o[32], in[32];
     struct sockaddr_in6 a, to;
@@ -795,6 +893,7 @@ static void open_stream(const char *ko, const char *ki, const char *addr, const 
     }
     tx_seq = 0;
     tx_ts = 0;
+    call = people;
     have_ts = primed = 0;
     down.rd = down.fill = 0;
     stream_on = 1;
@@ -817,13 +916,16 @@ static void *stats(void *arg)
         sleep(1);
         pthread_mutex_lock(&mu);
         int64_t now = mono_ms();
-        char b[420];
+        char b[520];
         int on = player_run || rec_run || stream_on;
         snprintf(b, sizeof b, "st stream=%d mic=%d form=%s left=%d right=%d out_rms=%d out_peak=%d gain=%d%% sent=%lu "
-                 "senderr=%lu muted=%lu m_under=%lu m_skip=%lu got=%ld pkts=%lu bad=%lu lost=%lu late=%lu under=%lu talk=%d",
+                 "senderr=%lu muted=%lu m_under=%lu m_skip=%lu got=%ld pkts=%lu bad=%lu lost=%lu late=%lu under=%lu talk=%d "
+                 "call=%d echo=%s delay=%d gone=%d leak=%d",
                  stream_on, mic_live, mic_form, (int)chan_rms[0], (int)chan_rms[1], (int)mic_rms, (int)mic_peak,
                  (int)(mic_gain * 100), sent, send_err, muted, mic_under, mic_skip,
-                 got_ms ? (long)(now - got_ms) : -1L, pkts, bad, lost, late, under, speaking(now));
+                 got_ms ? (long)(now - got_ms) : -1L, pkts, bad, lost, late, under, speaking(now), call,
+                 !use_aec ? "off" : aec_now.ready ? "cancelled" : aec_now.locked ? "found" : "unknown", aec_now.delay_ms,
+                 aec_now.erle_db, aec_now.leak);
         pthread_mutex_unlock(&mu);
         if (on)
             say("%s", b);
@@ -854,7 +956,7 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++) {
         const char *v = i + 1 < argc ? argv[i + 1] : NULL;
         if (!strcmp(argv[i], "--version")) {
-            puts("cpsiri 1");
+            puts("cpsiri 2");
             return 0;
         } else if (!strcmp(argv[i], "--vector"))
             return vector();
@@ -870,6 +972,8 @@ int main(int argc, char **argv)
             use_clock = atoi(v) == 1, i++;
         else if (!strcmp(argv[i], "--duplex") && v)
             duplex = atoi(v) == 1, i++;
+        else if (!strcmp(argv[i], "--aec") && v)
+            use_aec = atoi(v) == 1, i++;
         else {
             fprintf(stderr, "cpsiri: bad argument %s\n", argv[i]);
             return 2;
@@ -884,16 +988,16 @@ int main(int argc, char **argv)
     if (spawn(stats, NULL) < 0)
         return 2;
     while (fgets(line, sizeof line, stdin)) {
-        char *sv = NULL, *w[7] = { NULL };
+        char *sv = NULL, *w[8] = { NULL };
         int n = 0;
-        for (char *t = strtok_r(line, " \t\r\n", &sv); t && n < 7; t = strtok_r(NULL, " \t\r\n", &sv))
+        for (char *t = strtok_r(line, " \t\r\n", &sv); t && n < 8; t = strtok_r(NULL, " \t\r\n", &sv))
             w[n++] = t;
         if (!n)
             continue;
         if (!strcmp(w[0], "arm"))
             devices();
-        else if (!strcmp(w[0], "open") && n == 6)
-            open_stream(w[1], w[2], w[3], w[4], w[5]);
+        else if (!strcmp(w[0], "open") && (n == 6 || (n == 7 && !strcmp(w[6], "call"))))
+            open_stream(w[1], w[2], w[3], w[4], w[5], n == 7);
         else if (!strcmp(w[0], "listen")) {
             pthread_mutex_lock(&mu);
             loud_from = loud_to = 0;

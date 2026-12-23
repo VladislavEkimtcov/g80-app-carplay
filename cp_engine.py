@@ -1320,6 +1320,7 @@ class Engine(object):
                'PARK': self.cfg['PARK'], 'PARK_MAX': self.cfg['PARK_MAX'], 'PIC_COUNT': self.cfg['PIC_COUNT'],
                'LIB': '-', 'CPSTREAM': '-', 'CPAUDIO': '-', 'CPSIRI': '-', 'CPKEYS': '-',
                'MUSIC': self.cfg['MUSIC'], 'MUSIC_DEV': self.cfg['MUSIC_DEV'], 'MUSIC_HOLD': self.cfg['MUSIC_HOLD'],
+               'NAVI': self.cfg['NAVI'], 'CALL_KEYS': self.cfg['CALL_KEYS'],
                'SIRI': self.cfg['SIRI'], 'SIRI_HOLD_MS': self.cfg['SIRI_HOLD_MS'], 'SIRI_DUPLEX': self.cfg['SIRI_DUPLEX'],
                'HUD': self.cfg['HUD'], 'HUD_METRIC': self.cfg['HUD_METRIC'], 'HUD_DUMP': self.data_dir or '',
                'HUD_PROFILE': os.pathsep.join([os.path.join(self.ship, 'hud_profile.txt'),
@@ -1659,7 +1660,10 @@ class Engine(object):
             elif key == 'MUSIC':             # live, and for the next receiver
                 self.env['X15_MUSIC'] = str(val)
                 self.udp_key('M %d' % val)
-            elif key == 'SIRI':              # the same
+            elif key == 'NAVI':              # the same
+                self.env['X15_NAVI'] = str(val)
+                self.udp_key('V %d' % val)
+            elif key == 'SIRI':
                 self.env['X15_SIRI'] = str(val)
                 self.udp_key('S %d' % val)
             self.log('setting: %s=%d' % (key, val))

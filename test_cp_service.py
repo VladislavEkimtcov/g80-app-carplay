@@ -57,6 +57,31 @@ def unplug(usb, name):
 
 
 # ------------------------------------------------------------------ 1. pure parts
+def test_play(tmp):
+    """After a tap on the tile the receiver hears "M play <nonce>" until its 40 s are over."""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(('127.0.0.1', 0))
+    s.settimeout(1.0)
+    keep, S.PORT_KEYS = S.PORT_KEYS, s.getsockname()[1]
+    try:
+        check('tile: the port is the receiver\'s', '\nPORT_KEYS = %d\n' % keep in open(os.path.join(HERE, 'cp_engine.py')).read())
+        sv = S.Service.__new__(S.Service)
+        sv.play = sv.play_sock = None
+        sv.tell_play(10.0)
+        check('tile: nothing is said before a tap', sv.play_sock is None)
+        sv.play = ['123', 10.0 + S.TILE_PLAY_S]
+        sv.tell_play(11.0)
+        sv.tell_play(12.0)
+        check('tile: said again and again, the same tap', [s.recv(99), s.recv(99)] == [b'M play 123'] * 2)
+        sv.tell_play(10.0 + S.TILE_PLAY_S + 1)
+        check('tile: and then no more', sv.play is None)
+        sv.play_sock.close()
+    finally:
+        S.PORT_KEYS = keep
+        s.close()
+
+
 def test_pure(tmp):
     app = os.path.join(tmp, 'app')
     data = os.path.join(tmp, 'Documents', 'carplay')
@@ -670,6 +695,7 @@ def main():
     base = tempfile.mkdtemp(prefix='cp_service_test.')
     try:
         test_pure(base)
+        test_play(base)
         test_route(base)
         test_live(base)
     finally:

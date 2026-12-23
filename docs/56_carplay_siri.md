@@ -1,6 +1,6 @@
-# 56. CarPlay Siri from the steering-wheel voice button
+# 56. CarPlay Siri, calls and voice apps in the car
 
-Status (built in CarPlay 1.5.0): **off by default, proven in the emulator, not yet on a car**. How it is built:
+Status (Siri 1.5.0, calls and echo canceller 1.7.0): **off by default, proven in the emulator, not yet on a car**. How it is built:
 `specs/80_carplay.md` section 12. **[M]** measured on a car or read in the factory's own code, **[R]** from another receiver's
 source (facts only, our own code), **[I]** inferred.
 
@@ -34,8 +34,9 @@ Read in the factory's `AppVR` and in logs [M]:
 
 ## 3. The button
 
-KEY 59, with a KEY 76 pulse about 0.95 s into a hold. The factory acts on 59 **down**, so a press has to be held back until it
-is known to be short ([54](54_carplay_audio_mic_probe_card.md) §5).
+The wheel's keys, from the factory's own table of keysyms (F1 to F7) [S]: 59 voice, 60 MODE, 61 CALL, 62 END, 63 MUTE,
+64 SEEK next, 65 SEEK previous; in the emulator the real UISM takes 63 and 64 as such. The voice button: KEY 59, with a KEY 76
+pulse about 0.95 s into a hold. The factory acts on 59 **down**, so a press has to be held back until it is known to be short ([54](54_carplay_audio_mic_probe_card.md) §5).
 
 ## 4. As built
 
@@ -49,6 +50,7 @@ MENU > `Siri on voice button`. Hold (0.5 s) = CarPlay's Siri; press = the car's 
 | A stand-in iPhone, encrypted both ways | 116 microphone packets, 0 bad; its 66 packets played, 0 lost |
 | CarPlay killed in the middle of a hold | channel closed after 0.4 s, stand-in gone, the button works |
 | The car's own voice command is open | the button is left to the car until it closes |
+| A call (`telephony`), 1.7.0 | only channel `0x01`, open and closed; 178 packets back, 0 bad |
 | Taking the button | 0.6 to 1.5 s after the start; other keys reach the factory |
 
 The iPhone, the microphone and `/dev/gpio_ctl` were stand-ins or left out.
@@ -62,6 +64,15 @@ After one try `Documents/carplay/siri_last.txt` holds the answers (events, times
 3. `mic ok 16bit left`, or `14bit`. `left=` well over 5 while someone speaks: the channel brings the microphone.
 4. Siri understands: `out_rms` about 1000 to 3000 during speech.
 5. Siri is heard, and does not answer itself.
+6. `echo cancelled delay N gone N` within a few seconds of Siri's or a caller's speech: N ms and dB. `lost` again and again: the
+   canceller does not get along with this car, and the microphone stays closed while the other side speaks.
 
-**Not built:** phone calls over CarPlay. The same two-way path would carry them, but there is no echo canceller for it, so the
-other side would hear itself.
+## 6. Calls and voice apps
+
+* A call is expected as a type 100 stream, `audioType: telephony`, `input: True`, 16 kHz mono like Siri's [I]; what else asks for the
+  microphone is taken the same way. A form we cannot serve is named in `siri_last.txt`.
+* The echo canceller is ours, from the measured delay to the filter (spec §12.2). In simulated cabins it takes 18 to 40 dB out
+  after 3 to 6 s of speech and leaves the near side in when both talk.
+* **Answering from the wheel is an experiment** (`CALL_KEYS`, spec §12.4). iAP2 `0x4154` asks for call states, `0x4155` brings them (name,
+  number, status, direction, id), `0x415B` accepts, `0x415C` ends [R]. Declaring the last two is what no phone was seen
+  accepting; `carplayd`'s notes tell of a declaration that ended every session until the phone was plugged in again.

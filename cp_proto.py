@@ -293,11 +293,16 @@ CONFIG = {
     'MUSIC': (0, 'int', 0, 1),
     'MUSIC_DEV': ('hw:0,1', 'enum', ('hw:0,1', 'plughw:0,1'), None),
     'MUSIC_HOLD': (15, 'int', 2, 600),      # s of silence before the car's own source comes back
+    # spoken directions over whatever the car itself plays (its own source stays on), section 11.6
+    'NAVI': (0, 'int', 0, 1),
+    # CALL and END on the wheel for the phone's own calls (section 12.4): declares two iAP2 messages no phone was seen
+    # accepting yet, so not in the menu; a try that fails is not repeated (Documents/carplay/call_keys.txt)
+    'CALL_KEYS': (0, 'int', 0, 1),
     # Siri on the steering wheel's voice button: held = CarPlay's Siri, pressed = the car's own voice command
     # (section 12). Off until the car has proven it
     'SIRI': (0, 'int', 0, 1),
     'SIRI_HOLD_MS': (500, 'int', 200, 900), # a press this long is Siri's (the car's own long press: about 950 ms)
-    'SIRI_DUPLEX': (0, 'int', 0, 1),        # 1 = the microphone stays open while Siri speaks (no echo canceller)
+    'SIRI_DUPLEX': (0, 'int', 0, 1),        # 1 = the microphone is never closed, even before the echo canceller has learned the car
     # docs/47: the switch back to host waits for a quiet USB link (at least MIN s, at most MAX s); a link
     # still busy at MAX is left in device mode (handed back once it is quiet)
     'PORT_QUIET_MIN': (8, 'int', 0, 60),
@@ -332,6 +337,7 @@ MENU_TOGGLES = (
     ('ride-out', 'RIDE_OUT', 'Bad cable guard'),
     ('on-plug', 'CARPLAY_ON_PLUG', 'Auto-start on plug'),
     ('music', 'MUSIC', 'Enable audio relay'),
+    ('navi', 'NAVI', 'Directions over radio'),
     ('siri', 'SIRI', 'Siri on voice button'),
     ('jukebox', 'JUKEBOX_TILE', 'Replace jukebox icon'),
     ('warm-boot', 'WARM_AT_BOOT', 'Prewarm at boot'),

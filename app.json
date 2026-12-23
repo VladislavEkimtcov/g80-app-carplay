@@ -6,10 +6,11 @@
    {"id":"ride-out","label":"Bad cable guard: On","stay":true},
    {"id":"on-plug","label":"Auto-start on plug: On","stay":true},
    {"id":"music","label":"Enable audio relay: Off","stay":true},
-   {"id":"siri","label":"Siri on voice button: Off","stay":true},
-   {"id":"jukebox","label":"Replace jukebox icon: Off","stay":true}
+   {"id":"navi","label":"Directions over radio: Off","stay":true},
+   {"id":"siri","label":"Siri on voice button: Off","stay":true}
  ],
  "menu_more":[
+   {"id":"jukebox","label":"Replace jukebox icon: Off","stay":true},
    {"id":"warm-boot","label":"Prewarm at boot: On","stay":true}
  ],
  "service":{"exec":"bin/carplay-service"},
