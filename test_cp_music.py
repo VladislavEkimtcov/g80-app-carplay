@@ -157,6 +157,44 @@ def t_gate():
     check(g.ending() == [('text', S.TP_CLEAR), ('main', 0x10, 0)] and g.ending() == [], 'the end puts both back')
     g.offer('main 1'); c.t += 1; g.take(); g.offer('away')
     check(g.ending() == [], 'after the driver chose, nothing is put back')
+    g = S.Gate(c)
+    for bad in ('now', 'now 0xfe 0', 'now 0x61', 'now 0x10 2', 'now 0x61 0 0x61 0', 'now x 0', 'again', 'mix away', 'base mine'):
+        check((g.offer(bad) or '').startswith('refused'), 'refused: %s' % bad)
+
+    def talk(*lines):
+        """Siri opened and closed: what is sent."""
+        got = []
+        for l in ('mix 1', 'mix 0') + lines:
+            check(g.offer(l) is None, l)
+            got += [g.take()]
+        for _ in range(12):
+            c.t += 0.1
+            got += [g.take()]
+        return [x for x in got if x]
+    check(talk() == [('mix', 1), ('mix', 0)], 'source not known: nothing is sent again')
+    g.offer('now 0xb0 0')
+    check(talk() == [('mix', 1), ('mix', 0), ('main', 0xB0, 0), ('back',)], 'the source is sent again after Siri, and looked at')
+    check(talk('mix 1', 'mix 0', 'now none')[:4] == [('mix', 1), ('mix', 0), ('mix', 1), ('mix', 0)], 'opened again at once: not into the talk')
+    check(talk() == [('mix', 1), ('mix', 0)], 'another app sends it')
+    g.offer('now 0x61 0 0x10 0')
+    check(talk()[2:3] == [('main', 0x61, 0)] and not g.taken, 'the Jukebox source, without taking it')
+    g.offer('mix 1'); g.take()
+    check(g.ending() == [('mix', 0), ('main', 0x10, 0)] and g.ending() == [], 'the end: not the Jukebox source, it ends with us')
+    g.offer('now 0x61 0'); g.offer('mix 1'); g.take()
+    check(g.ending() == [('mix', 0)], 'another app\'s Jukebox source: that app sees to it')
+    g.offer('now 0xb0 0'); g.offer('mix 1'); g.take(); c.t += S.MIX_KEEP_S + 1
+    check([g.take(), g.take()] == [('mix', 0), ('main', 0xB0, 0)], 'a receiver that hangs: sent again too')
+    c.t += 5; g.take()
+    g.offer('say 1'); g.take(); g.offer('say 0')
+    check([g.take(), g.take()] == [('say', 0), None], 'the map\'s channel: MICOM does it')
+    g.offer('say 1'); g.take(); g.offer('say away')
+    check(g.take() is None and g.ending() == [], 'the car has the channel: not closed')
+    g.offer('say 1'); g.take(); g.offer('say again')
+    check([g.take(), g.take()] == [('say', 1), None] and g.ending() == [('say', 0)], 'closed by the car in our sentence: opened again')
+    g.offer('mix mine'); g.offer('mix 0')
+    check(g.take() == ('mix', 0), 'opened by a helper that was killed: closed')
+    g.offer('now 0x10 0'); g.offer('again'); c.t += 1
+    check(g.take() == ('main', 0x10, 0), 'again')
     n = 0
     for _ in range(100):
         c.t += 0.2
@@ -284,12 +322,13 @@ class Rig(object):
     def gate(self, s):
         if s == 'main 1' and self.acks:
             self.r.on_snd('ok main 0x61 0')
+            self.car.ev.append(('main', 0x61, 0))
         elif s in ('say 1', 'say 0') and self.acks:
             if s == self.said:
                 return                       # a renewal
             self.said = s
             self.r.on_snd('ok ' + s)
-            self.car.ev.append(('mix', 0x2A, int(s[4])))         # our own line comes back in the car's log
+            self.car.ev.append(('mix', S.SAY_CH, int(s[4])))         # our own line comes back in the car's log
 
     def player(self, s):
         if s.startswith('chime'):
@@ -402,7 +441,14 @@ def t_say():
         g.car.ev = [(ev[0], ev[1], 0)]; g.run(0.5)
         check(g.snd.take()[:1] == ['say 1'], 'and comes after it')
     g.car.ev = [('mix', 0, 1)]; g.run(0.2)
-    check(g.r.say is None and g.snd.take()[-1] == 'say 0', 'the map starts during ours: one voice at a time')
+    check(g.r.say is None and g.snd.take()[-1] == 'say away', 'the map starts during ours: one voice at a time, and its channel is not closed')
+    check(g.r.mix_open == set([0]), 'the map speaks on')
+    g.car.ev = [('mix', 0, 0)]; g.r.on_audio('quiet voice'); g.run(0.2); g.said = 'say 0'
+    g.r.on_audio('audible voice'); g.run(0.6); g.snd.take()
+    g.said = 'say 0'; g.car.ev = [('mix', 0, 0)]; g.run(0.2)
+    check(g.snd.take() == ['say again'] and g.r.say == 'play' and not g.r.mix_open, 'the car closes the channel in our sentence: opened again')
+    g.r.on_audio('quiet voice')
+    check(g.snd.take() == ['say 0'], 'and closed after it')
     g = Rig(on=False, navi=True)
     g.r.open_stream(NAVI, b'\x01' * 32); g.run(0.2)
     g.r.on_audio('audible voice'); g.run(1)
@@ -592,9 +638,52 @@ def t_relay_blocked():
     o = g.snd.take()
     check(o.count('main 1') == 4 and o.count('main 0') == 4 and g.r.state == 'idle', 'a busy device: 3 more tries, always given back')
     g = Rig()
-    g.play()
-    g.r.on_snd('gone')
-    check(g.r.state == 'idle' and g.audio.take()[-1] == 'play 0', 'without the helper the sound stops')
+    g.play(); g.snd.take()
+    g.snd.up = False; g.r.on_snd('gone')
+    check(g.r.state == 'retry' and g.audio.take()[-1] == 'play 0' and g.snd.take()[:2] == ['now 0x10 0', 'again'],
+          'the helper was killed: the sound stops, a new one gives the source back')
+    g.run(2, heard=0)
+    check(g.r.state == 'hold', 'and the music comes back')
+    g.snd.up = g.snd.ok = False; g.r.on_snd('gone')
+    check(g.r.state == 'idle' and g.audio.take()[-1] == 'play 0', 'no helper any more: silent')
+    g = Rig(on=False, navi=True)
+    g.r.open_stream(NAVI, b'\x01' * 32); g.run(0.2); g.r.on_audio('audible voice'); g.run(0.6); g.snd.take()
+    g.snd.up = False; g.r.on_snd('gone')
+    check(g.snd.take() == ['say mine', 'say 0'] and g.r.say is None, 'killed in a direction: the new one closes the channel')
+
+
+def t_relay_share():
+    """What cp_share.py says, and the handover from another app that played on the same source."""
+    g = Rig(base=(0xB0, 0))
+    g.acks = False
+    g.r.open_stream(MEDIA, b'\x01' * 32); g.r.tick()
+    g.r.on_audio('audible media'); g.run(0.2, heard=0)
+    g.snd.take()
+    g.car.ev = [('main', 0x10, 0)]; g.run(0.5, heard=0)          # the other app gives the car's source back
+    check(g.r.state == 'claim' and not g.pauses and g.snd.take() == ['base 0x10 0'], 'not the driver choosing: only what we go back to')
+    g.r.on_snd('ok main 0x61 0'); g.car.ev = [('main', 0x10, 0), ('main', 0x61, 0)]; g.run(1, heard=0)
+    check(g.r.state == 'hold' and not g.pauses, 'also when its line comes late')
+    g.car.ev = [('main', 0x10, 0)]; g.run(0.1, heard=0)
+    check(g.r.state == 'idle' and len(g.pauses) == 1, 'after our own line it is the driver')
+    g = Rig()
+    g.acks = False
+    g.play(); g.snd.take()
+    g.r.on_snd('refused main: voice')
+    check(g.r.state == 'idle' and g.r.want and not g.pauses, 'somebody speaks: the wish stays')
+    g.run(0.8, heard=0)
+    check(g.snd.take().count('main 1') == 1 and g.r.state == 'claim', 'asked again')
+    g.r.on_snd('refused main: voice'); g.r.on_audio('st m_heard=4000'); g.run(1, heard=4000)
+    check(g.r.state == 'idle' and not g.r.want, 'until the phone is silent')
+    g.r.on_audio('audible media'); g.run(0.2, heard=0)
+    g.r.on_snd('refused main: another app plays')
+    check(g.r.state == 'idle' and not g.r.want and len(g.pauses) == 1, 'another app plays: the phone is paused')
+    g = Rig()
+    g.play(); g.snd.take(); g.audio.take()
+    check(g.r.let_go('surround plays'), 'another app was chosen'); g.run(0.3, heard=0)
+    check(g.snd.take() == ['main 0'] and g.audio.take() == ['play 0'] and len(g.pauses) == 1 and g.r.state == 'idle', 'silent, source back, phone paused')
+    check(not g.r.let_go('again'), 'nothing to let go')
+    g.r.on_audio('audible media'); g.run(1, heard=0)
+    check(g.r.state == 'idle', 'a phone that plays on does not take it back')
 
 
 def t_relay_off():
@@ -964,7 +1053,7 @@ def main():
     tmp = tempfile.mkdtemp(prefix='cp_music_')
     try:
         for f in (t_now_playing, t_frame, t_line, t_scroll, t_gate, t_relay_basic, t_relay_silent, t_say, t_mute, t_voice, t_tile, t_relay_driver, t_relay_vr,
-                  t_relay_blocked, t_relay_off, t_relay_text, t_serve):
+                  t_relay_blocked, t_relay_share, t_relay_off, t_relay_text, t_serve):
             f()
         t_log(tmp)
         if '--pure' not in sys.argv:

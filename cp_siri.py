@@ -26,6 +26,7 @@ for _p in (os.path.join(_HERE, 'lib'), _HERE):      # lib/ = in the repository; 
         sys.path.append(_p)
 import cp_clock  # noqa: E402,F401  (before our other modules: time.time() never jumps)
 import cp_music  # noqa: E402
+import cp_snd  # noqa: E402
 import cp_tp  # noqa: E402
 
 LineProc = cp_music.LineProc
@@ -136,6 +137,7 @@ class Siri(object):
     LINGER_S = 0.3                       # a second stream right after the first keeps the channel open
     KEEP_S = 5.0                         # cp_snd closes the channel 15 s after the last word from here
     BEAT_S = 1.0
+    SND_AGAIN_S = 2.0                    # cp_snd died so soon after its start: it does not run here
     MIC_TRIES = 3
     WORDS = ('next', 'prev', 'call', 'end')
     KEY_WAIT = (2.0, 10.0, 60.0)         # between two tries to take the button
@@ -168,6 +170,14 @@ class Siri(object):
         self.port = None
         self.busy = set()                # the car's own microphone channels, open now
         self.sent = []                   # our own channel switches, still to be seen in the car's log
+        self.src = self.base = None      # what the car plays, (source, mute); the same without the Jukebox source
+        self.quiet = False               # the car itself is between two sources or speaks through its main one
+        self.car_open = {}               # its mixed channels: channel -> since when
+        self.owed = False                # ours closed while one of those was open: the source is sent again after it
+        self.relay_on = False            # the Jukebox source is our own relay's
+        self.now_told = None
+        self.snd_at = -1e9
+        self.arm_due = False
         self.passing = False
         self.mix = False
         self.kept_at = self.beat_at = self.polled_at = -1e9
@@ -193,6 +203,23 @@ class Siri(object):
             self.told[what] = int(n)
             self.keys.put('%s %d' % (what, int(n)))
 
+    # -- the car's source, sent again by cp_snd after the voice channel closes (docs/54 section 10)
+    def _tell_now(self):
+        if self.src is None or self.quiet or self.car_open:
+            line = 'now none'
+        else:
+            line = 'now 0x%02x %d' % self.src
+            if self.src[0] == cp_snd.OURS and self.relay_on and self.base is not None:
+                line += ' 0x%02x %d' % self.base     # if all of CarPlay ends, the relay's source ends with it
+        if line != self.now_told and self.snd.put(line):
+            self.now_told = line
+
+    def _snd_up(self):
+        if self.snd.alive():
+            return True
+        self.now_told, self.snd_at = None, self.clock()
+        return self.snd.start()
+
     # -- the car's voice channel, the microphone, the speakers
     def _begin(self, arm=True):
         """Channel, microphone and speakers open: at the hold, so that they are ready when the phone listens.
@@ -200,20 +227,28 @@ class Siri(object):
         now = self.clock()
         if not self.audio.alive() and not self.audio.start():
             return False
-        if not self.snd.alive() and not self.snd.start():
+        if not self._snd_up():
             self.log('no way to open the car\'s voice channel')
+        self.owed = False
+        self._tell_now()
+        was, self.arm_due = self.mix, arm
         if not self.mix:
             self.mix = True
             self.sent.append((1, now))
             self.speech(True)
-        self.snd.put('mix 1')
+        # the microphone has a signal only while the channel is open: "ok mix 1" arms it
+        if not self.snd.put('mix 1') or was:
+            self._arm()
         self.kept_at = now
         self.mic_fails = 0
         self.mic_again = None
         self._tell('siri', arm or self.kind == 'siri')
-        if arm:
-            self.audio.put('arm')
         return True
+
+    def _arm(self):
+        if self.arm_due:
+            self.arm_due = False
+            self.audio.put('arm')
 
     def _end(self):
         """Everything back to the car. The microphone is closed already or closes now."""
@@ -223,8 +258,11 @@ class Siri(object):
                 'call', 'form', 'left', 'right', 'out_rms', 'out_peak', 'gain', 'sent', 'senderr', 'muted', 'm_under', 'pkts',
                 'bad', 'lost', 'under', 'echo', 'delay', 'gone', 'leak')]))
             self.audio.put('close')
+        self.arm_due = False
         if self.mix:
             self.mix = False
+            self._tell_now()
+            self.owed = bool(self.car_open)
             self.sent.append((0, self.clock()))
             self.snd.put('mix 0')
             self.speech(False)
@@ -389,17 +427,54 @@ class Siri(object):
         self.lock.acquire()
         try:
             self.log('cp_snd: %s' % line)
-            if line.startswith('error') or line.startswith('refused'):
+            p = line.split()
+            if p == ['ok', 'mix', '1']:
+                self._arm()
+            elif p[:1] == ['last'] and len(p) == 2 and self.src is None and p[1] != 'none':
+                self._source(int(p[1], 16), 0)
+                self._tell_now()
+            elif p == ['gone'] and not self.stopped:
+                self._snd_gone()
+            elif p[:1] in (['error'], ['refused']):
                 self.count['errors'] += 1
+                if p[1:2] == ['mix']:
+                    self._arm()                          # as well as it goes
+                elif p[1:2] == ['mix:'] and self.mix:
+                    self.log('no voice channel: ended')
+                    self._end()
+                    self.sent = []
         finally:
             self.lock.release()
 
+    def _snd_gone(self):
+        """cp_snd died. It closes the channel on its way out, but not when it was killed: a new one opens it again."""
+        self.now_told = None
+        if not self.mix:
+            return
+        now = self.clock()
+        if now - self.snd_at < self.SND_AGAIN_S or not self._snd_up():
+            self.log('cp_snd does not run: ended')
+            self._end()
+            return
+        self._tell_now()
+        self.sent.append((1, now))
+        self.snd.put('mix 1')
+        self.kept_at = now
+
     # -- time
+    def _source(self, src, mute):
+        self.quiet = src in cp_music.TRANSIENT or src == 0xFF
+        if not self.quiet:
+            self.src = (src, mute)
+            if src != cp_snd.OURS:
+                self.base = self.src
+
     def _car(self, now):
-        """The car's log: which microphone channels it has open itself."""
+        """The car's log: its source, and which channels it has open itself."""
         self.sent = [x for x in self.sent if now - x[1] < 5.0]
         for kind, ch, val in self.source.poll():
-            if kind != 'mix' or ch not in MIC_CH:
+            if kind == 'main':
+                self._source(ch, val)
                 continue
             if ch == 0x01:
                 own = [x for x in self.sent if x[0] == (1 if val else 0)]
@@ -407,10 +482,23 @@ class Siri(object):
                     self.sent.remove(own[0])
                     continue
             if val:
+                self.car_open[ch] = now
+            else:
+                self.car_open.pop(ch, None)
+            if ch not in MIC_CH:
+                continue
+            if val:
                 self.busy.add(ch)
             else:
                 self.busy.discard(ch)
             self.log('the car: channel 0x%02x %s' % (ch, 'open' if val else 'closed'))
+        if now - self.car_open.get(cp_snd.MAP_CH, now) > cp_music.Relay.MAP_MAX_S:
+            del self.car_open[cp_snd.MAP_CH]             # its closing line was missed
+        self._tell_now()
+        if self.owed and not self.car_open and not self.quiet:
+            self.owed = False
+            if self.src is not None:
+                self.snd.put('again')
 
     def _live(self, now):
         more = self.extra()
@@ -418,14 +506,18 @@ class Siri(object):
         if want and not self.live:
             self.live = True
             self.busy.clear()
-            self.sent = []
+            self.sent, self.car_open, self.owed = [], {}, False
+            self.src = self.base = None
             if self.source is not None:
-                self.source.start()
+                got = self.source.start()
+                self.src = getattr(self.source, 'on', None) or got
+                self.base, self.quiet = got, False
             self.key_fails, self.key_at = 0, now
             self.passing = False
             # their start takes a second: before the first press, not at it
             self.audio.alive() or self.audio.start()
-            self.snd.alive() or self.snd.start()
+            if self._snd_up() and self.src is None:
+                self.snd.put('query')                    # not in the log: a radio that plays since long ago
         elif self.live and not want:
             self.live = False
             self.log('the button goes back to the car')
@@ -448,6 +540,8 @@ class Siri(object):
             self._live(now)
             if not self.live:
                 return
+            more = self.extra()
+            self.relay_on = bool(more.get('media'))
             if self.source is not None and now - self.polled_at >= 0.2:
                 self.polled_at = now
                 self._car(now)
@@ -459,7 +553,6 @@ class Siri(object):
             self._tell('pass', passing)
             self._tell('siri', self.state == 'ask' or (self.state != 'idle' and self.kind == 'siri'))
             self._tell('voice', self.on)
-            more = self.extra()
             for what in ('mute', 'media', 'call'):
                 self._tell(what, more.get(what, 0))
             s = self.state
@@ -501,13 +594,7 @@ class Siri(object):
         for p, wait in ((self.keys, 4.0), (self.audio, 3.5), (self.snd, 5.0)):
             p.close(wait)
         if dump:
-            try:                                 # one small file, replaced each time: times and levels, no sound
-                f = open(dump + '.new', 'w')
-                f.write('\n'.join(self.events) + '\n')
-                f.close()
-                os.rename(dump + '.new', dump)
-            except (IOError, OSError):
-                pass
+            cp_music.dump_events(dump, self.events)      # times and levels, no sound
 
 
 def make(cpsiri, cpkeys, ask, ready, speech=None, log=None, hold_ms=500, duplex=0, outdir=None, snd_cmd=None,
@@ -531,8 +618,8 @@ def make(cpsiri, cpkeys, ask, ready, speech=None, log=None, hold_ms=500, duplex=
         args += ['--mic-status', mic_status]
     audio = LineProc('cpsiri', args, None, lambda s: box[0].on_audio(s), log, err('cpsiri.err'))
     snd = LineProc('cp_snd', cmd[0], cmd[1], lambda s: box[0].on_snd(s), log)
-    # only what is opened from now on counts: an old "open" in the log may be from before a restart
-    s = Siri(keys, audio, snd, source or cp_music.SourceLog(back=0), ask, ready, speech, log, on=on,
+    # of the log's past only the car's source counts: an old "open" may be from before a restart
+    s = Siri(keys, audio, snd, source or cp_music.SourceLog(), ask, ready, speech, log, on=on,
              sound=sound, extra=extra, press=press)
     box.append(s)
 

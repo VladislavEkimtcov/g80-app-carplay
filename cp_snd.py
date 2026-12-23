@@ -13,17 +13,27 @@ meego (as cp_tp.py does for the HUD street):
         query            ask MICOM for the current source (0x0212)
         mix 1|0          the car's voice channel (0x0112 01, the one its own voice recognition uses) for Siri and
                          calls: microphone on, the music down. "mix 1" again at least every 15 s keeps it open
-        say 1|0          the car's prompt channel (0x0112 2A) for a spoken direction over the car's own source; the
-                         same 15 s
+        say 1|0          the map's channel (0x0112 00) for a spoken direction: MICOM turns the source down for it and up
+                         again after it; the same 15 s
+        say away         the car's own map has the channel now: ours is over, nothing is sent
+        say again        the car closed it in the middle of ours: opened once more
+        mix|say mine     the helper before this one was killed with the channel open: it can be closed from here
         hush             the car's map voice (0x0112 00) off, now: the driver has switched directions off
-      stdout: 'ok ...' / 'last SRC' / 'error <why>' / 'refused <why>'
+        now SRC MUTE [SRC MUTE]     what the car plays now (also 61). It is sent again after each channel closed here,
+                         or a source like SiriusXM stays silent (docs/54 section 10). The second one: at the end of this
+                         process instead of the first, when the first ends with us
+        now none         nothing is sent again: another app does it, or the car itself is busy
+        again            send "now" once more, now
+      stdout: 'ok ...' / 'last SRC' / 'back SRC' (half a second after a source was given back or sent again: what MICOM
+              says is on; for the record only) / 'error <why>' / 'refused <why>'
 
-The end of stdin (also when CarPlay crashes), SIGTERM and SIGHUP: the voice channel is closed, the source given
-back, the text cleared.
+The end of stdin (also when CarPlay crashes), SIGTERM and SIGHUP: our channels are closed, the source given back or
+sent again, the text cleared.
 
 Safety (Gate, pure and host-tested): the only source ever taken is OURS; without a "base" nothing is taken, for
 there would be nothing to go back to; never from a disc (leaving CD/DVD needs a sound chip bit only the factory
-code changes); only Jukebox text payloads; of the mixed channels only two can be opened and one closed; calls are rate-limited. Head unit Python 2.6; Python 3 for the tests.
+code changes); only Jukebox text payloads; of the mixed channels only two can be opened and closed; calls are rate-limited.
+Head unit Python 2.6; Python 3 for the tests.
 """
 import os
 import select
@@ -51,8 +61,10 @@ AUDIO_IF = 'com.lge.car.micom.audioif'
 AUDIO_METHOD = 'ProcessAudioControlMessage'
 CMD_MAIN, CMD_MIX, CMD_LAST = 0x0110, 0x0112, 0x0212
 VOICE_CH = 0x01                          # eVR: AppVR's own channel (car 2026-12-21: taken from us too, 2 of 2)
-SAY_CH = 0x2A                            # the Bluetooth TTS's: heard over FM (car 2026-12-21)
-MAP_CH = 0x00                            # AppVR's for the map's guidance: only ever closed from here
+MAP_CH = 0x00                            # AppVR's for the map's guidance: the source goes on, softer (car 2026-12-22)
+SAY_CH = MAP_CH                          # CarPlay's directions, too
+MICOM_BACK = (0x00, 0x70)                # MICOM brings the source back by itself; after all others UISM sends it again
+BACK_S = 0.5
 CHANNEL = {'mix': VOICE_CH, 'say': SAY_CH}
 MIX_KEEP_S = 15.0                        # a receiver that hangs must not keep the car's music down
 MIX_PER_MIN = 30
@@ -86,7 +98,7 @@ class _Mix(object):
 
 class Gate(object):
     """What may be sent now. offer(line) -> None or 'refused <why>'; take() -> ('mix', 0|1) | ('say', 0|1) |
-    ('hush',) | ('main', src, mute) | ('text', payload) | ('query',) | None."""
+    ('hush',) | ('main', src, mute) | ('text', payload) | ('query',) | ('back',) | None."""
 
     def __init__(self, clock=time.time):
         self.clock = clock
@@ -98,6 +110,9 @@ class Gate(object):
         self.query = False
         self.last_main = self.last_text = -1e9
         self.mains = []
+        self.now = self.after = None     # what the car plays; what it is to play when this process ends (src, mute)
+        self.resend = None               # the waiting repeat of it
+        self.back_at = None
         self.mixed = [('mix', _Mix()), ('say', _Mix())]
         self.hush = False
         self.hushes = []
@@ -134,6 +149,8 @@ class Gate(object):
         if c in CHANNEL and p[1:] == ['1']:
             m, now = dict(self.mixed)[c], self.clock()
             m.kept = now
+            if CHANNEL[c] not in MICOM_BACK:
+                self.resend = None           # not into the talk; its end sends it
             if m.open:
                 m.next = None
                 return None
@@ -141,6 +158,37 @@ class Gate(object):
             if len(m.times) >= MIX_PER_MIN:
                 return 'refused %s: too many switches' % c
             m.next = 1
+            return None
+        if c == 'now':
+            try:
+                v = [int(x, 0) for x in p[1:]] if p[1:] != ['none'] else []
+            except ValueError:
+                return 'refused now: not a number'
+            if p[1:] != ['none'] and (len(v) not in (2, 4) or [x for x in v if not 0 <= x <= 0xFF] or
+                                      [x for x in v[::2] if x in NOT_A_SOURCE] or [x for x in v[1::2] if x > 1] or
+                                      v[2:3] == [OURS]):
+                return 'refused now: not a source'
+            self.now = tuple(v[:2]) or None
+            # at our end the Jukebox source may end with us: only who asked for it knows
+            self.after = tuple(v[2:]) or (self.now if self.now and self.now[0] != OURS else None)
+            if self.now is None:
+                self.resend = None
+            return None
+        if c == 'again' and len(p) == 1:
+            if self.now is None:
+                return 'refused again: nothing to send'
+            self.resend = self.now
+            return None
+        if c == 'say' and p[1:] == ['again']:
+            m = dict(self.mixed)[c]
+            m.times = [t for t in m.times if self.clock() - t < 60.0]
+            if len(m.times) >= MIX_PER_MIN:
+                return 'refused say: too many switches'
+            m.next, m.kept = 1, self.clock()
+            return None
+        if c == 'say' and p[1:] == ['away'] or c in CHANNEL and p[1:] == ['mine']:
+            m = dict(self.mixed)[c]
+            m.open, m.next, m.kept = p[1] == 'mine', None, self.clock()
             return None
         if c in CHANNEL and p[1:] == ['0']:
             m = dict(self.mixed)[c]
@@ -178,8 +226,10 @@ class Gate(object):
                 w.append(max(0.0, m.kept + MIX_KEEP_S - now))
         if self.query or self.hush:
             w.append(0.0)
-        if self.main is not None:
+        if self.main is not None or self.resend is not None:
             w.append(max(0.0, self.last_main + MAIN_GAP - now))
+        if self.back_at is not None:
+            w.append(max(0.0, self.back_at - now))
         if self.text is not None:
             w.append(max(0.0, self.last_text + TEXT_GAP - now))
         return min(w) if w else None
@@ -196,13 +246,25 @@ class Gate(object):
                 v, m.next = m.next, None
                 m.open = v == 1
                 m.times.append(now)
+                if v == 0 and CHANNEL[c] not in MICOM_BACK:
+                    self.resend = self.now
                 return (c, v)
         if self.main is not None and now >= self.last_main + MAIN_GAP:
             m, self.main = self.main, None
+            self.resend = None               # this one is newer
             self.last_main = now
             self.mains.append(now)
             self.taken = m[0] == OURS
+            self.back_at = None if self.taken else now + BACK_S
             return ('main', m[0], m[1])
+        if self.resend is not None and now >= self.last_main + MAIN_GAP:
+            m, self.resend = self.resend, None
+            self.last_main = now
+            self.back_at = now + BACK_S
+            return ('main', m[0], m[1])      # not a switch: "taken" stays as it is
+        if self.back_at is not None and now >= self.back_at:
+            self.back_at = None
+            return ('back',)
         if self.query:
             self.query = False
             return ('query',)
@@ -220,7 +282,10 @@ class Gate(object):
             out.append(('text', TP_CLEAR))
         if self.taken and self.base is not None:
             out.append(('main', self.base[0], self.base[1]))
-        self.main = self.text = None
+        elif self.after is not None and (self.resend is not None or
+                                         [c for c, m in self.mixed if m.open and CHANNEL[c] not in MICOM_BACK]):
+            out.append(('main', self.after[0], self.after[1]))
+        self.main = self.text = self.resend = self.back_at = None
         for _c, m in self.mixed:
             m.open, m.next = False, None
         self.taken = self.shown = self.hush = False
@@ -240,11 +305,11 @@ def last_source(reply):
         v = v[2:]
     else:
         return None
-    return v[0] if v and 0 <= v[0] <= 0xFF else None
+    return v[0] if v and 0 < v[0] <= 0xFF else None
 
 
 def dbus_caller():
-    """call(op) for the ops of Gate.take(); 'query' returns the source or None."""
+    """call(op) for the ops of Gate.take(); 'query' and 'back' return the source or None."""
     import dbus
     import dbus.bus
     addr = os.environ.get('DBUS_SESSION_BUS_ADDRESS') or cp_tp.find_bus_address()
@@ -266,7 +331,8 @@ def dbus_caller():
             bus.call_blocking(cp_tp.MICOM, cp_tp.MICOM_PATH, cp_tp.MICOM_IF, cp_tp.TP_METHOD, 'ay',
                               (dbus.ByteArray(op[1]),), timeout=1.5)
         else:
-            return last_source(audio.ProcessAudioControlMessage(dbus.UInt16(CMD_LAST), timeout=2.0))
+            return last_source(audio.ProcessAudioControlMessage(dbus.UInt16(CMD_LAST),
+                                                                 timeout=1.0 if op[0] == 'back' else 2.0))
         return None
     return call
 
@@ -294,7 +360,7 @@ def serve(fd=0, out=None, call=None):
             elif op[0] == 'text':
                 say('ok text %d' % (len(op[1]) - 3))
             else:
-                say('last %s' % ('none' if r is None else '0x%02x' % r))
+                say('%s %s' % ('back' if op[0] == 'back' else 'last', 'none' if r is None else '0x%02x' % r))
         except Exception:
             say('error %s %s' % (op[0], str(sys.exc_info()[1]).replace('\n', ' ')[:140]))
 

@@ -12,7 +12,7 @@ and 13 (tile). **[M]** measured, **[S]** read in factory source or symbols, **[R
 1. **Music as the Jukebox source, with the Maps voice mixed in** (built). Source `0x61`, `hw:0,1`, 48 kHz stereo. While the
    phone's music plays, its Maps voice is mixed into the same stream in software and the music is lowered under it. No
    mixed channel is opened, so nothing is cut. With it goes the `Title · Artist` line on the cluster.
-2. **Maps voice over the radio** (built, 1.7.0): channel `0x2A` and `plughw:0,0`, with its own switch, `Directions over radio`.
+2. **Maps voice over the radio** (built, 1.7.0): channel `0x00`, the car map's own (`0x2A` up to 1.7.1), and `plughw:0,0`, with its own switch, `Directions over radio`.
    The radio was silent, not lowered, while a direction is spoken; not yet tried with the car's `Navigation Volume
    Priority` ticked ([54](54_carplay_audio_mic_probe_card.md) §8, §9).
 3. The factory map's own channel, `0x00`: **the next step** for 2. MICOM lowers the source and brings it back by itself
@@ -53,7 +53,7 @@ In the emulator, with the real UISM and MICOM manager and a pretend phone sendin
 | Silence | back to the car's source |
 | RADIO pressed while CarPlay plays | let go within 0.1 s, Pause sent to the phone, nothing given back |
 | Receiver killed | text cleared, source given back by the helper, no process left |
-| Directions with the car's source playing (1.7.0) | only `0x2A` opens and closes; no `0x0110` |
+| Directions with the car's source playing | only `0x00` (1.7.0: `0x2A`) opens and closes; no `0x0110` |
 | MUTE pressed during one; after it a direction, and the car map's channel `0x00` opened | the factory sees no key; nothing played; `0x00` closed at once |
 | MUTE pressed while nobody speaks | the factory's own F5 |
 | SEEK with our source, and without | the phone's; the factory's F6 |
@@ -69,7 +69,7 @@ operation (7, `7B`), area (4, 7), preset (5, `1F`), track (16, `FFFF` = none), s
 `1FF`), disc (4, `F`). The unit sends it once a second while a song plays.
 
 **Only a car can show:** whether the iPhone opens a `media` stream, how the cluster shows the line and the time, how loud a
-direction is on `0x2A`, and how much of the car map's voice slips out before it is closed.
+direction is on `0x00`, and how much of the car map's voice slips out before it is closed.
 
 ## 4. The tile in Home > Media
 

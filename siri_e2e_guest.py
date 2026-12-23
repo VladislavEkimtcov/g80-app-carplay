@@ -19,7 +19,7 @@ import dcard  # noqa: E402
 import test_cp_siri as T  # noqa: E402
 
 LOG = '/log_data/log/log.log'
-WANT = re.compile(r'OnHandlePTT\w+|OnHandleSiriVRStart|MW to Micom\(6\) ?: ?01 12 00 02 (01|08) 0[01]')
+WANT = re.compile(r'OnHandlePTT\w+|OnHandleSiriVRStart|MW to Micom\(6\) ?: ?(01 12 00 02 (01|08) 0[01]|01 10 00 02 .. ..)')
 KO, KI = b'\x11' * 32, b'\x22' * 32
 RES = [0, 0]
 
@@ -85,6 +85,12 @@ class Tail(object):
         while time.time() < end and not count(got, '01 12 00 02 01 00'):
             got += self.new(0.5)
         time.sleep(1)
+
+
+def talk(got):
+    """Our channel opened and closed, and the car's source sent again after it, once."""
+    return got[:2] == ['MW to Micom(6) : 01 12 00 02 01 01', 'MW to Micom(6) : 01 12 00 02 01 00'] and len(got) == 3 and \
+        got[2].startswith('MW to Micom(6) : 01 10 00 02')
 
 
 def count(lines, what):
@@ -166,8 +172,8 @@ def main():
     child.wait()
     got = t.new(3)
     b.key(59, 0)
-    check(got == ['MW to Micom(6) : 01 12 00 02 01 01', 'MW to Micom(6) : 01 12 00 02 01 00'] and
-          until(lambda: stand_ins() == 0, 2), 'CarPlay killed in the middle of a hold: channel closed, buttons free: %r' % got)
+    check(talk(got) and
+          until(lambda: stand_ins() == 0, 2), 'CarPlay killed in the middle of a hold: channel closed, source sent again, buttons free: %r' % got)
     t.new(1)
 
     b.key(30, 1)                                     # another button is held when the session begins
@@ -182,8 +188,7 @@ def main():
     until(lambda: w.s.state == 'idle' and w.sent, 8)
     got = t.new(2)
     check(w.asked == [1, 2, 3], 'held: ready, down, up reach the phone: %r' % w.asked)
-    check(got == ['MW to Micom(6) : 01 12 00 02 01 01', 'MW to Micom(6) : 01 12 00 02 01 00'],
-          'the car saw no press, only our channel: %r' % got)
+    check(talk(got), 'the car saw no press, only our channel, and its source again: %r' % got)
     check(w.sent > 80 and w.bad == 0 and w.level > 900, 'microphone packets: %d, bad %d, level %d' % (
         w.sent, w.bad, w.level))
     check(int(w.s.stats.get('pkts', 0)) > 50 and w.s.stats.get('bad') == '0' and not w.s.busy, 'Siri\'s sound: %r' % w.s.stats)

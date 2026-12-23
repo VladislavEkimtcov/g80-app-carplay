@@ -27,8 +27,8 @@ G.WANT = re.compile(r' KEY P\[F\d\]|MW to Micom\(6\) ?: ?(01 1[02] [0-9A-F ]+[0-
 KM, KV = b'\x31' * 32, b'\x32' * 32
 MEDIA = {'type': 100, 'audioFormat': 0x8000, 'audioType': 'media', 'input': None}
 NAVI = {'type': 101, 'audioFormat': 0x8000, 'audioType': 'default', 'input': None}
-SAY, SAY_END = 'MW to Micom(6) : 01 12 00 02 2a 01', 'MW to Micom(6) : 01 12 00 02 2a 00'
 MAP, MAP_END = 'MW to Micom(6) : 01 12 00 02 00 01', 'MW to Micom(6) : 01 12 00 02 00 00'
+SAY, SAY_END = MAP, MAP_END              # the same channel, so that the source goes on softer
 MUTE, SEEK_NEXT = 63, 64
 
 
@@ -163,7 +163,7 @@ def main():
 
     w.direction()
     got = t.new(1.5)
-    check(got == [SAY, SAY_END], 'a direction: only the prompt channel, open and closed; the car\'s source is not touched: %r' % got)
+    check(got == [SAY, SAY_END], 'a direction: only the map\'s channel, open and closed; the car\'s source is not touched: %r' % got)
     check('music: cpaudio: player end 0' in w.log or [x for x in w.log if x.endswith('player end 0')], 'and it was played')
 
     w.direction(2.5, then=lambda: b.press(MUTE))
@@ -229,7 +229,9 @@ def main():
     until(lambda: w.s.state == 'idle', 6)
     ph.close()
     got = t.new(1)
-    check(got == ['MW to Micom(6) : 01 12 00 02 01 01', 'MW to Micom(6) : 01 12 00 02 01 00'], 'a call: the voice channel: %r' % got)
+    check(got[:2] == ['MW to Micom(6) : 01 12 00 02 01 01', 'MW to Micom(6) : 01 12 00 02 01 00'] and len(got) == 3 and
+          got[2].startswith('MW to Micom(6) : 01 10 00 02') and not got[2].endswith('61 00'),
+          'a call: the voice channel, then the car\'s source again: %r' % got)
     check(len(ph.got) > 150 and ph.bad == 0 and st.get('call') == '1' and int(st.get('pkts', 0)) > 300 and st.get('bad') == '0',
           'both ways: %d packets back, %r' % (len(ph.got), st))
 
@@ -247,7 +249,7 @@ def main():
     check(w.pressed[-2:] == [('next', True), ('next', False)] and not has(got, 'KEY P'), 'SEEK is the phone\'s: %r' % got)
     w.direction()
     got = t.new(1)
-    check(not has(got, '2a 0'), 'a direction over the music needs no channel: %r' % got)
+    check(not has(got, '01 12'), 'a direction over the music needs no channel: %r' % got)
     st = dict(w.m.stats)
     check(st.get('m_bad', st.get('bad', '0')) == '0', 'sound: %r' % st)
     w.playing = False

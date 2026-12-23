@@ -43,6 +43,9 @@ X8 = L14.X8
 A = X8.A
 MUSIC = None                 # the music relay (music_relay()), for the SETUP hook and key lines "M 0|1"
 SIRI = None                  # two-way voice and the wheel's buttons (siri_start()), for the SETUP hook and "S 0|1"
+RX = []                      # the receiver, once there is one
+SHARE = []                   # with a launcher that shares the sound out: cp_share.Share
+AUTO_S = 30.0                # music this soon after the phone's session came up, without a touch, began by itself
 CALLS = None                 # the phone's calls (cp_siri.Calls), told over iAP2
 HUD_RELAY = None             # the CarPlay -> HUD relay of this receiver (hud_relay()), for key line "H clear"
 C = L14.C
@@ -700,8 +703,19 @@ class Live15(L14.Live):
             self.ev_fail_run += 1
         return ok
 
+    def touched(self):
+        self.driver_t = time.time()
+
+    def music_by(self):
+        """Who started the music (cp_share.py): 'driver', or 'auto' = a ringtone, or the phone itself after the plug-in."""
+        up = getattr(self, 'up_t', None)
+        if MUSIC is not None and MUSIC.alert:
+            return 'auto'
+        return 'auto' if up is not None and time.time() - up < AUTO_S and getattr(self, 'driver_t', 0.0) < up else 'driver'
+
     def touch(self, k, x, y):
         if k == 'D':
+            self.touched()
             self.last_touch_s = '>%d,%d' % (x, y)
         L14.Live.touch(self, k, x, y)
         if k == 'D':
@@ -727,6 +741,7 @@ class Live15(L14.Live):
     def wheel(self, name, down):
         """A button of the steering wheel that is CarPlay's now (cp_siri.py): SEEK, MUTE, CALL, END."""
         res = ''
+        self.touched()
         if name in ('next', 'prev'):             # held = the phone winds, as with the keys on its own headset
             self.send_hid(2, [common.MEDIA_INDEX[name] if down else 0])
         elif name == 'mute' and MUSIC is not None:
@@ -746,6 +761,7 @@ class Live15(L14.Live):
         if not self.siri_ready():
             return 'not ready'
         self.tile_done = nonce
+        self.touched()
         m = music_relay(self)
         if m is None or not m.play():            # it does not play yet
             self.media_tap(1)
@@ -753,6 +769,8 @@ class Live15(L14.Live):
 
     def siri_ask(self, action):
         """requestSiri: 1 = get ready, 2 = button down, 3 = button up."""
+        if action == 2:
+            self.touched()
         return self.send_event({'type': 'requestSiri', 'params': {'siriAction': action}})
 
     def siri_ready(self):
@@ -764,6 +782,8 @@ class Live15(L14.Live):
         p = path.split('?')[0]
         now = time.time()
         types = [s.get('type') for s in plist.get('streams') or []] if plist and 'streams' in plist else None
+        if method == 'SETUP' and types is None:
+            self.up_t = now                      # the phone's session comes up
         if SIRI is not None and method == 'TEARDOWN':
             SIRI.teardown(types)
         if MUSIC is not None and method == 'TEARDOWN':
@@ -801,6 +821,8 @@ class Live15(L14.Live):
                 continue
             parts = d.decode('ascii', 'replace').split()
             res = 'ignored'
+            if parts[:1] in (['K'], ['J'], ['N'], ['T']) and parts[1:] != ['reset']:
+                self.touched()
             if len(parts) == 3 and parts[0] == 'K' and parts[1] in common.MEDIA_INDEX and parts[2] in ('0', '1'):
                 if parts[2] == '1':
                     self.last_media = parts[1]
@@ -1077,6 +1099,7 @@ class Live15(L14.Live):
 
 def live15_factory(outdir, store, chip, cert, port):
     rx = Live15(outdir, store, chip, cert, port)
+    RX[:] = [rx]
     if MUSIC is not None:
         MUSIC.pause = rx.music_pause             # the relay is older than the receiver (it asks at iAP2 time)
     siri_start(rx)
@@ -1248,6 +1271,20 @@ def on(name):
     return os.environ.get('X15_' + name, '0') == '1'
 
 
+def share(part):
+    """The relay's or Siri's hand on the car's sound asks the launcher first, when it shares the sound out (X15_AUDIO=1).
+    The relay is older than the receiver, so who started the music is asked from the receiver that is there by then."""
+    if not on('AUDIO'):
+        return
+    try:
+        import cp_share
+        if not SHARE:
+            SHARE.append(cp_share.make(lambda: RX[0].music_by() if RX else 'driver', A.log))
+        cp_share.attach(SHARE[0], part)
+    except Exception as e:
+        A.log('share: unavailable, the sound is taken unasked: %r' % (e,))
+
+
 def music_relay(rx=None):
     """MUSIC or NAVI on: the relay (cp_music.py, spec 80 section 11), made once per receiver; else None. Never
     raises: without it the session is as it was, silent."""
@@ -1272,6 +1309,7 @@ def music_relay(rx=None):
                               voice=os.environ.get('X15_NAVI_VOICE', '1') != '0')
         NO_RELAY[0] = MUSIC is None
         if MUSIC is not None:
+            share(MUSIC)
             A.log('music: relay made (music %d, directions %d)' % (on('MUSIC'), on('NAVI')))
     except Exception as e:
         A.log('music: relay unavailable: %r' % (e,))
@@ -1372,6 +1410,8 @@ def siri_start(rx):
                             duplex=common.env_int('SIRI_DUPLEX', 0, 0, 1),
                             outdir=common.env_str('TMP', '/tmp/g80x15'),
                             on=on('SIRI'), sound=on('SIRI') or on('MUSIC'), extra=lambda: wheel_wants(rx.siri_ready), press=rx.wheel)
+        if SIRI is not None:
+            share(SIRI)
         A.log('siri: %s' % ('on' if SIRI is not None else 'not available'))
     except Exception as e:
         A.log('siri: unavailable: %r' % (e,))

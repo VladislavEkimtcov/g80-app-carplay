@@ -52,6 +52,7 @@ import os
 import select
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -81,6 +82,7 @@ PHONE_VENDOR = '05ac'
 CONSOLE_PORT = '1-1'                   # the car's console port (type 17, excursion 1; docs/47)
 POLL_S = 1.0
 ENGINE_QUIET_S = 10.0
+AUDIO_SOCK = '/tmp/g80carplay_audio.sock'      # cp_share.SOCK
 ENGINE_PID = '/tmp/g80carplay/engine.pid'
 WARM_DIR = '/tmp/g80carplay_warm'
 WARM_CAM_RETRY_S = 5.0
@@ -162,11 +164,149 @@ class PlugWatch(object):
         return ('open', 'iPhone plugged in')
 
 
+class AudioBridge(object):
+    """The car's sound is shared out by the launcher (1.11.0, G80_AUDIO=1; spec 80 section 11.7), and CarPlay's sound is made
+    in the receiver, a root process without a line to it. So "audio ..." lines pass through here, both ways. This end decides
+    nothing; it lets go for a receiver that is gone or hangs. Served by Chan.poll(), so also while a request waits."""
+    GONE_S = 1.0                           # the receiver ended: its helpers close the channel and give the source back
+    BEAT_S = 15.0                          # it says something every 2 s; cp_snd.py closes a channel after 15 s, too
+    STOP_S = 2.5                           # the launcher kills this service after 3 s
+
+    def __init__(self, send, log, path=None):
+        self.send, self.log = send, log
+        self.path = path or os.environ.get('CP_AUDIO_SOCK') or AUDIO_SOCK
+        self.srv = self.conn = None
+        self.buf = b''
+        self.beat_t = 0.0
+        self.gone_t = self.stop_t = None
+        self.held = {'music': False, 'voice': False}
+        try:
+            if os.path.lexists(self.path):
+                os.unlink(self.path)
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            old = os.umask(0o177)          # ours and root's
+            try:
+                s.bind(self.path)
+            finally:
+                os.umask(old)
+            s.listen(2)
+            s.setblocking(0)
+            self.srv = s
+        except (IOError, OSError, socket.error) as e:
+            self.log.add('audio: no socket for the receiver: %r' % (e,))
+
+    def fds(self):
+        return [s for s in (self.srv, self.conn) if s is not None]
+
+    def done(self, why):
+        for what in ('music', 'voice'):
+            if self.held[what]:
+                self.held[what] = False
+                self.send('audio done %s %s' % (what, why))
+        self.gone_t = self.stop_t = None
+
+    def drop(self, why):
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
+            self.log.add('audio: the receiver is gone (%s)' % why)
+
+    def work(self, ready, now):
+        if self.srv in ready:
+            try:
+                c = self.srv.accept()[0]
+            except (socket.error, OSError):
+                c = None
+            if c is not None and not peer_ok(c):
+                c.close()
+            elif c is not None:
+                self.drop('a new one')
+                self.done('end')
+                c.setblocking(0)
+                self.conn, self.buf, self.beat_t = c, b'', now
+                self.log.add('audio: the receiver asks through this service')
+        elif self.conn in ready:
+            try:
+                data = self.conn.recv(4096)
+            except (socket.error, OSError):
+                data = b''
+            if not data:
+                self.drop('its end')
+                self.gone_t = now
+            else:
+                self.beat_t = now
+                lines = (self.buf + data).split(b'\n')
+                self.buf = lines.pop()[-1000:]
+                for x in lines:
+                    if x.startswith(b'audio '):
+                        self.up(x.decode('ascii', 'replace'))
+        if self.gone_t is not None and now - self.gone_t >= self.GONE_S:
+            self.done('phone-gone')
+        if self.conn is not None and now - self.beat_t > self.BEAT_S:
+            self.drop('it hangs')
+            self.done('device')
+        if self.stop_t is not None and now - self.stop_t > self.STOP_S:
+            self.stop_t = None
+            if self.held['music']:
+                self.held['music'] = False
+                self.send('audio done music device')
+                self.drop('it did not let go')
+                self.gone_t = now if self.held['voice'] else None
+
+    def up(self, line):
+        p = line.split()
+        if p[1:2] == ['want']:
+            self.held['music' if p[2:3] == ['music'] else 'voice'] = True
+        elif p[1:2] == ['done'] and len(p) > 2 and p[2] in self.held:
+            self.held[p[2]] = False
+            if p[2] == 'music':
+                self.stop_t = None
+        self.send(line)
+
+    def down(self, line, now):
+        """A line of the launcher."""
+        p = line.split()
+        what = 'music' if p[2:3] == ['music'] or p[1:2] == ['hold'] else 'voice'
+        if p[1:2] == ['no']:
+            self.held[what] = False
+        elif p[1:2] == ['stop'] and self.held['music']:
+            self.stop_t = now
+        if self.conn is not None:
+            try:
+                self.conn.sendall((line + '\n').encode('ascii', 'replace'))
+                return
+            except (socket.error, OSError):
+                self.drop('it does not read')
+        if p[1:2] in (['yes'], ['stop'], ['hold']) and self.gone_t is None:
+            self.held[what] = False
+            self.send('audio done %s phone-gone' % what)
+
+    def close(self):
+        for s in self.fds():
+            s.close()
+        self.srv = self.conn = None
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+
+
+def peer_ok(sock):
+    """The other end is root or this user."""
+    if not sys.platform.startswith('linux'):
+        return True
+    try:
+        return struct.unpack('3i', sock.getsockopt(socket.SOL_SOCKET, 17, 12))[1] in (0, os.getuid())     # SO_PEERCRED
+    except (socket.error, struct.error):
+        return False
+
+
 class Chan(object):
     """g80svc/1 on fd 3: lines in, one request at a time."""
 
     def __init__(self, sock):
         self.sock = sock
+        self.side = None                   # the AudioBridge
         self.buf = b''
         self.lines = []
         self.eof = False
@@ -182,12 +322,21 @@ class Chan(object):
         if self.eof:
             time.sleep(min(timeout, 0.2))
             return False
+        side = self.side.fds() if self.side is not None else []
         try:
-            r = select.select([self.sock] + ([also] if also is not None else []), [], [], max(0.0, timeout))[0]
+            r = select.select([self.sock] + ([also] if also is not None else []) + side, [], [],
+                              max(0.0, min(timeout, 0.25) if side else timeout))[0]
         except select.error:
             return False
         if self.sock in r:
             self.receive()
+        if self.side is not None:
+            while [x for x in self.lines if x.startswith('audio ')]:     # they never wait for an answer to a request
+                for i, x in enumerate(self.lines):
+                    if x.startswith('audio '):
+                        self.side.down(self.lines.pop(i), time.time())
+                        break
+            self.side.work(r, time.time())
         return also is not None and also in r
 
     def receive(self):
@@ -834,6 +983,7 @@ class Service(object):
                                      self.log, warm_cmd=warm_cmd or os.environ.get('CP_WARM_CMD') or None)
         self.tile = TileSupervisor(app_dir, os.environ.get('CP_TILE_DIR') or TILE_DIR, self.log,
                                    os.environ.get('CP_TILE_CMD') or None)
+        self.shared = os.environ.get('G80_AUDIO') == '1'       # launcher 1.11.0
         self.quitting = False
         self.retry = None                  # (time, tries left) for a transient busy
         self.play = self.play_sock = None  # [nonce, until]: the tile was tapped
@@ -894,8 +1044,8 @@ class Service(object):
         except (IOError, OSError):
             pass
 
-    def ask_open(self, why):
-        got = self.chan.request('open', ('ok', 'busy', 'refused'), REQ_TIMEOUT_S, self.on_other)
+    def ask_open(self, why, driver=False):
+        got = self.chan.request('open driver' if driver and self.shared else 'open', ('ok', 'busy', 'refused'), REQ_TIMEOUT_S, self.on_other)
         self.log.add('%s: asked to open CarPlay: %s' % (why, got or 'no answer'))
         if got in ('busy too-soon', 'busy starting'):
             tries = self.retry[1] if self.retry is not None else OPEN_RETRIES
@@ -903,10 +1053,23 @@ class Service(object):
         else:
             self.retry = None
 
+    def sound(self):
+        """A sound switch that needs this service: the tile, and with a launcher that shares the sound out every one."""
+        return [k for k in ('MUSIC',) + (('NAVI', 'SIRI') if self.shared else ()) if self.cfg[k] == 1]
+
     def run(self):
+        try:
+            return self.serve()
+        finally:
+            if self.chan.side is not None:
+                self.chan.side.close()
+
+    def serve(self):
         on_plug, warm = self.cfg['CARPLAY_ON_PLUG'] == 1, self.cfg['WARM_AT_BOOT'] == 1
-        if not on_plug and not warm and not self.cfg['MUSIC']:
+        if not on_plug and not warm and not self.sound():
             return 0                       # nothing to do: no line, no write; exit 0 = not restarted
+        if self.shared:
+            self.chan.side = AudioBridge(self.chan.send, self.log)
         self.log.add('service start %d: CARPLAY_ON_PLUG=%d WARM_AT_BOOT=%d MUSIC=%d' % (
             self.run_no, on_plug, warm, self.cfg['MUSIC']))
         for n in self.notes:
@@ -921,10 +1084,11 @@ class Service(object):
             self.maybe_reload_config()
             on_plug, warm = self.cfg['CARPLAY_ON_PLUG'] == 1, self.cfg['WARM_AT_BOOT'] == 1
             tile = self.cfg['MUSIC'] == 1
-            if not on_plug and not warm and not tile:
+            if not on_plug and not warm and not self.sound():
                 self.warmer.stop('disabled')
                 self.tile.stop('switched off')
-                self.log.add('CARPLAY_ON_PLUG, WARM_AT_BOOT and MUSIC are all 0: exiting')
+                self.log.add('CARPLAY_ON_PLUG, WARM_AT_BOOT and MUSIC are all 0%s: exiting' % (
+                    ', NAVI and SIRI too' if self.shared else ''))
                 self.flush(force=True)
                 return 0
             eng = engine_alive(self.engine_pid)
@@ -940,7 +1104,7 @@ class Service(object):
                              if updating else 'the card update is over: resumed')
             if self.tile.tick(now, tile, powered and (eng or (tile and phone_on_port(self.usb_root))), updating):
                 self.retry = None
-                self.ask_open('CarPlay tile tapped')
+                self.ask_open('CarPlay tile tapped', driver=True)
                 self.play = [str(int(now * 10)), now + TILE_PLAY_S]
             self.tell_play(now)
             self.primer.tick(now)

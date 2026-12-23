@@ -102,6 +102,7 @@ def t_serve():
 class Proc(object):
     def __init__(self, runs=True):
         self.runs, self.on, self.got, self.starts, self.hook = runs, False, [], 0, None
+        self.now = []                        # cp_snd's "now" lines, apart
 
     def start(self):
         self.starts += 1
@@ -114,7 +115,7 @@ class Proc(object):
     def put(self, line):
         if not self.on:
             return False
-        self.got.append(line)
+        (self.now if line.startswith('now ') else self.got).append(line)
         if self.hook:
             self.hook(line)
         return True
@@ -129,10 +130,10 @@ class Proc(object):
 
 class Log(object):
     def __init__(self):
-        self.ev = []
+        self.ev, self.on = [], (0x10, 0)
 
     def start(self):
-        return None
+        return self.on
 
     def poll(self):
         e, self.ev = self.ev, []
@@ -152,6 +153,8 @@ class Rig(object):
         self.s = V.Siri(self.keys, self.audio, self.snd, self.log, lambda a: (self.asked.append(a), self.reach)[1],
                         lambda: self.up[0], self.speech.append, clock=self.c, **kw)
         self.audio.hook = lambda line: line.startswith('open') and self.s.on_audio('port 7000')
+        self.acks = True
+        self.snd.hook = lambda line: self.acks and line[:3] == 'mix' and self.s.on_snd('ok ' + line)
         self.run(0.2)
         self.s.on_keys('ready')
 
@@ -203,6 +206,51 @@ def t_hold():
     r.log.ev = [('mix', 1, 0)]
     r.run(1)
     check(not r.s.busy, 'and our closing line is ours')
+
+
+def t_source():
+    """The car's source is sent again after our channel closes: cp_snd is told which."""
+    r = Rig()
+    check(r.snd.now == ['now 0x10 0'], 'known from the log: %r' % r.snd.now)
+    r.log.ev = [('main', 0xB0, 0)]; r.run(0.3)
+    check(r.snd.now[1:] == ['now 0xb0 0'], 'the driver chose XM')
+    r.log.ev = [('main', 0xFE, 1)]; r.run(0.3)
+    check(r.snd.now[-1] == 'now none', 'muted: the car sends it')
+    r.log.ev = [('main', 0xB0, 0), ('main', 0x61, 0)]; r.run(0.3)
+    check(r.snd.now[-1] == 'now 0x61 0', 'another app plays')
+    r.s.extra = lambda: {'media': 1}
+    r.run(0.3)
+    check(r.snd.now[-1] == 'now 0x61 0 0xb0 0', 'our relay plays: at the end of CarPlay the radio')
+    r.s.extra = lambda: {}
+    r.log.ev = [('main', 0xB0, 0)]; r.run(0.3)
+    r.clear()
+    r.s.on_keys('hold'); r.s.on_keys('up')
+    r.log.ev = [('mix', 1, 1), ('mix', 0, 1)]; r.run(5.5)
+    check(r.s.state == 'idle' and r.snd.got[-1] == 'mix 0' and r.snd.now[-1] == 'now none', 'the map speaks at our end: not into its sentence')
+    r.log.ev = [('mix', 1, 0), ('mix', 0, 0)]; r.run(0.3)
+    check(r.snd.got[-1] == 'again' and r.snd.now[-1] == 'now 0xb0 0', 'after it')
+    r.run(3)
+    check(r.snd.got.count('again') == 1, 'once')
+    r = Rig()
+    r.log.on = None
+    r.up[0] = False; r.run(0.1); r.up[0] = True; r.clear(); r.run(0.1)
+    check(r.snd.got == ['query'], 'not in the log: asked for')
+    r.s.on_snd('last none'); r.s.on_snd('last 0xb0')
+    check(r.snd.now[-1] == 'now 0xb0 0', 'and known')
+    r = Rig()
+    r.acks = False
+    r.clear(); r.s.on_keys('hold')
+    check(r.audio.got == [], 'no microphone before the channel')
+    r.s.on_snd('ok mix 1')
+    check(r.audio.got == ['arm'], 'then at once')
+    r.s.on_snd('refused mix: busy')
+    check(r.s.state == 'idle' and r.audio.got[-1] == 'close' and not r.s.sent, 'no channel: ended')
+    r = Rig()
+    r.s.open_stream(META, b'\x01' * 32); r.run(3); r.clear(); del r.snd.now[:]
+    r.snd.on = False; r.s.on_snd('gone')
+    check(r.s.state == 'open' and r.snd.now == ['now 0x10 0'] and r.snd.got == ['mix 1'], 'the helper was killed: a new one opens the channel again')
+    r.snd.on = False; r.s.on_snd('gone')
+    check(r.s.state == 'idle', 'and once more at once: ended')
 
 
 def t_silent():
@@ -911,6 +959,8 @@ def t_receiver(tmp):
     sent = []
 
     class R(object):
+        touched = lambda self: None
+
         send_event = staticmethod(lambda plist, quiet=False: sent.append(plist) or True)
     fn = X15.Live15.siri_ask
     getattr(fn, '__func__', fn)(R(), 2)
@@ -1046,7 +1096,8 @@ def t_live(tmp, exe, nat):
     check(max(struct.unpack('<%dh' % (len(pcm) // 2), pcm)) > 5000, 'Siri was heard in the car')
     time.sleep(0.2)
     snd = open(os.path.join(d, 'snd.txt')).read().split('\n')
-    check(snd[0] == 'mix 1' and [x for x in snd if x][-2:] == ['mix 0', 'end'], 'the car\'s channel: %r' % snd)
+    snd = [x for x in snd if x and x != 'query' and not x.startswith('now ')]
+    check(snd[0] == 'mix 1' and snd[-2:] == ['mix 0', 'end'], 'the car\'s channel: %r' % snd)
     check('streams 1' in open(os.path.join(d, 'dump', 'siri_last.txt')).read(), 'the record is written')
 
 
@@ -1160,7 +1211,7 @@ def main():
     pure = '--pure' in sys.argv
     tmp = tempfile.mkdtemp(prefix='cp_siri_')
     try:
-        for f in (t_gate, t_serve, t_hold, t_silent, t_phone_opens, t_car, t_calls, t_life, t_failures, t_relay, t_menu):
+        for f in (t_gate, t_serve, t_hold, t_source, t_silent, t_phone_opens, t_car, t_calls, t_life, t_failures, t_relay, t_menu):
             f()
         if not pure:
             t_glue(tmp)

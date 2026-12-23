@@ -231,7 +231,7 @@ HELPER = r'''import os, sys, subprocess
 sys.path.insert(0, sys.argv[1])
 import cp_tile as T
 say = T.say
-say('log up %d %s' % (os.getpid(), ' '.join(sorted(os.listdir(sys.argv[1])))))
+say('log up %d %s' % (os.getpid(), ' '.join(sorted(x for x in os.listdir(sys.argv[1]) if x[-4:] != '.pyc'))))
 while 1:
     l = sys.stdin.readline()
     if not l: break

@@ -356,7 +356,7 @@ NOT_AT_ONCE = {
     ('RIDE_OUT', 0): 'the receiver that runs was started with the guard',
     ('RIDE_OUT', 1): 'the receiver that runs was started without the guard',
 }
-SERVICE_KEYS = ('CARPLAY_ON_PLUG', 'WARM_AT_BOOT', 'MUSIC')     # all off = the boot service ends, until the next start
+SERVICE_KEYS = ('CARPLAY_ON_PLUG', 'WARM_AT_BOOT', 'MUSIC', 'NAVI', 'SIRI')     # all off = the boot service ends, until the next start
 RESTART_NOTICE = 'Restart the car to apply this change fully.'
 
 

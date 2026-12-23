@@ -163,3 +163,5 @@ The microphone while the USB port is in device mode (same chip).
 * So: after closing a mixed channel other than `0x00` or `0x70`, send `0x0110 <what is on now> 00`. "What is on now" can be
   `0x61`, when an app plays through the Jukebox source: resending the car's own source then would end its music.
 * A prompt over the car's source belongs on `0x00`. Not yet proven with our own sound (§9).
+* **After 1.7.1 CarPlay does both** (spec 80 §11.6, §12): Siri's and calls' `0x01` is followed by the source, directions use
+  `0x00`. Run in the emulator; that SiriusXM is heard again and that the source only goes down for a direction, a drive must show.
