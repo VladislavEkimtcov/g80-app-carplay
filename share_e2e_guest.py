@@ -121,8 +121,9 @@ def live(die):
     if die:
         time.sleep(2)
         os.kill(os.getpid(), 9)
-    out('LETGO %s %r' % (until(lambda: not w.m.holds(), 60), w.pressed))
-    time.sleep(1.5)
+    gone = until(lambda: not w.m.holds(), 60)
+    time.sleep(1.5)     # Pause comes just after the sound is let go
+    out('LETGO %s %r' % (gone, w.pressed))
     out('GRANT %s' % w.share.music)
     w.quiet()
     w.s.stop()
