@@ -34,10 +34,12 @@ part() {
     gx "grep -v '^END' /tmp/tile_$1.txt" 15
 }
 gx() { "$emu" exec "$1" "${2:-30}" | tr -d '\r'; }
+key() { curl -s -XPOST "$web/api/key" -d "{\"id\":\"$1\",\"action\":\"tap\"}" >/dev/null; }
 tap() { for a in down up; do curl -s -XPOST "$web/api/touch" -d "{\"x\":$1,\"y\":$2,\"action\":\"$a\"}" >/dev/null; sleep 0.12; done; }
 {
 gx 'rm -rf /tmp/tile; cd /tmp && python -c "import zlib;open(\"/tmp/tile.tar\",\"wb\").write(zlib.decompress(open(\"/tmp/tile.z\",\"rb\").read()))" && tar xf tile.tar && rm tile.tar tile.z && chown -R meego tile && chmod 755 tile/carplay/bin/*; (python -B tile/tile_e2e_guest.py launcher >/tmp/tile_l.txt 2>&1 </dev/null &)' 20
 part part1 60
+key ccp_home; sleep 3                      # HOME, whatever is in front (Apps after an install run)
 tap 72 44; sleep 2.5                       # the on-screen Home button (does nothing on Home itself)
 tap 812 520; sleep 4                       # Home > Media
 "$emu" shot "$shots/tile_media.png" >/dev/null
