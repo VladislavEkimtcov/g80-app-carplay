@@ -15,6 +15,8 @@ Never commit: OEM firmware bytes (`.qm`, ELF from the car, images from the rootf
 
 Contracts: specs live in `g80-platform/specs`; change them there first, with a version bump and vectors.
 
+**Findings are public by default:** what you learn about CarPlay, the HUD relay or the cluster goes into `docs/` or `specs/` here in the same change, and what it makes untrue is corrected. The copies in the private lab are not the master. Full rule: `g80-platform/AGENTS.md`, "Findings are public by default".
+
 Tests before commit: `./build.sh && ./test.sh`.
 
 Versions: semver in `VERSION` (`app.json` `"version"` is bumped on every code change; rules: `g80-platform/AGENTS.md`).
