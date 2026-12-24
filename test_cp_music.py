@@ -206,15 +206,12 @@ def t_gate():
     g = S.Gate(c)
     check(g.offer('say 1') is None and g.take() == ('say', 1) and g.offer('mix 1') is None and g.take() == ('mix', 1),
           'the prompt channel and the voice channel')
-    check(g.offer('hush') is None and g.take() == ('hush',) and g.take() is None, 'the map voice off')
     c.t += S.MIX_KEEP_S + 1
     check([g.take(), g.take(), g.take()] == [('mix', 0), ('say', 0), None], 'a receiver that hangs: both close')
     g.offer('say 1'); g.take()
     check(g.ending() == [('say', 0)], 'and at the end')
-    for bad in ('say', 'say 2', 'hush 1', 'hush 0x01'):
+    for bad in ('say', 'say 2', 'hush'):
         check((g.offer(bad) or '').startswith('refused'), 'refused: %s' % bad)
-    n = len([1 for _ in range(100) if g.offer('hush') is None])
-    check(n <= S.MIX_PER_MIN, 'hush: not a storm (%d)' % n)
     check(S.last_source([0x8212, 0xB0, 0x22]) == 0xB0 and S.last_source([0x82, 0x12, 0x10]) == 0x10
           and S.last_source([1, 2]) is None and S.last_source(None) is None, 'the 0x0212 answer')
 
@@ -331,8 +328,6 @@ class Rig(object):
             self.car.ev.append(('mix', S.SAY_CH, int(s[4])))         # our own line comes back in the car's log
 
     def player(self, s):
-        if s.startswith('chime'):
-            self.r.on_audio('audible voice')
         if s == 'play 2':
             self.r.on_audio('player start')
             self.r.on_audio('player end 1' if self.dead else 'player ready')
@@ -471,43 +466,52 @@ def t_say():
     check(g.r.say is None and g.snd.take() == ['say 0'], 'Siri opens: the direction stops')
 
 
-def t_mute():
-    """MUTE on the wheel."""
-    g = Rig(on=False)
-    check(g.r.mute_mode() == 0, 'nothing on: the car\'s button')
+def t_chosen_by_voice():
+    """"Sirius XM" to the car's own voice command, over a source of ours that SiriusXM lies under: the lines are those of a
+    cancelled command, but for the one that names the command (emulator, UISM's own log, 2026-12-24)."""
+    vr = b'Dec 24 07:35:43 localhost UIStateManagerDaemon[378]:  High      :: OnHandleVehicleVRCommand C[%d]\n'
+    got = M.SourceLog('/nowhere')._parse(b''.join([vr.replace(b'%d', str(n).encode()) for n in (100, 101, 126, 200, 7)]))
+    check(got == [('chose', 100, 0), ('chose', 126, 0)], 'a source and a channel are choices; pause, a phone call and the map are not: %r' % got)
+
+    def rig():
+        g = Rig(hold_s=60.0); g.play(); g.run(4); g.snd.take(); g.audio.take()
+        return g
+    base = rig().r.base[0]
+    g = rig()
+    g.car.ev = [('mix', 1, 1)]; g.run(2)
+    g.car.ev = [('mix', 1, 0), ('main', base, 0)]; g.run(2)
+    check('main 1' in g.snd.take() and g.r.state == 'hold', 'cancelled: ours is taken back')
+    g = rig()
+    g.car.ev = [('mix', 1, 1)]; g.run(2)
+    g.car.ev = [('chose', 100, 0), ('mix', 1, 0), ('main', base, 0)]; g.run(2)
+    sent = g.snd.take()
+    check('away' in sent and 'main 1' not in sent and g.r.state == 'idle' and g.r.count['yields'] == 1, 'chosen: let go: %r' % sent)
+    g = rig()
+    g.car.ev = [('mix', 1, 1)]; g.run(2)
+    g.car.ev = [('mix', 1, 0), ('main', base, 0), ('chose', 100, 0)]; g.run(2)
+    sent = g.snd.take()
+    check('away' in sent and 'main 1' not in sent and g.r.state == 'idle', 'the two lines the other way round: %r' % sent)
+    g = rig()
+    g.car.ev = [('chose', 100, 0)]; g.run(M.Relay.CHOSE_S + 1)
+    g.car.ev = [('mix', 1, 1), ('mix', 1, 0), ('main', base, 0)]; g.run(2)
+    check('main 1' in g.snd.take(), 'an old choice does not count')
+
+    g = Rig(hold_s=60.0)
+    g.car.ev = [('chose', 100, 0), ('main', base, 0)]; g.run(0.5)
+    g.play(); g.run(3); g.snd.take()
+    g.car.ev = [('mix', 1, 1), ('mix', 1, 0), ('main', base, 0)]; g.run(2)
+    check('main 1' in g.snd.take(), 'nor one the car has answered before ours began')
+
+
+def t_level():
+    """The menu's volume for the directions."""
     g = Rig(on=False, navi=True)
-    g.r.open_stream(NAVI, b'\x01' * 32); g.run(0.2)
-    check(g.r.mute_mode() == 1, 'held it is ours')
-    g.r.on_audio('audible voice'); g.run(0.6)
-    check(g.r.mute_mode() == 2, 'while a direction is spoken a press, too')
-    g.audio.take(); g.snd.take()
-    g.r.mute()
-    check(g.audio.take() == ['vmute 1', 'chime 0'] and g.r.vmute, 'off, and two notes say so')
-    check(g.r.mute_mode() == 1, 'the notes are no direction')
-    g.r.on_audio('quiet voice'); g.run(1); g.snd.take(); g.audio.take()
-    g.r.command({'type': 'duckAudio', 'params': {'durationMs': 500, 'volume': -13.98}})
-    check(g.audio.take() == [], 'the music is not turned down for nothing')
-    g.car.ev = [('mix', 0, 1)]; g.run(0.2)
-    check(g.snd.take() == ['hush'] and g.r.mute_mode() == 2, 'the car\'s map voice is off as well')
-    g.car.ev = [('mix', 0, 0)]; g.run(0.2)
-    g.audio.up = False                               # cpaudio died meanwhile
-    g.audio.take()
+    g.r.set_level(6)
+    check(g.audio.take() == [], 'no cpaudio yet: nothing is sent')
     g.r.open_stream(NAVI, b'\x01' * 32)
-    check(g.audio.take()[0] == 'vmute 1', 'a new cpaudio is told')
-    g.r.mute()
-    check(g.audio.take() == ['vmute 0', 'chime 1'] and not g.r.vmute, 'on again')
-    g.r.on_audio('quiet voice'); g.run(1); g.snd.take()
-    g.car.ev = [('mix', 0, 1)]; g.run(0.2)
-    check(g.snd.take() == [] and g.r.mute_mode() == 2, 'the map speaks')
-    g.r.mute()
-    check(g.snd.take() == ['hush'], 'pressed during its sentence: off at once')
-    g = Rig()
-    g.car.ev = [('mix', 0, 1)]; g.run(0.3)
-    check(g.r.mute_mode() == 2, 'only the relay is on, nothing plays: the map\'s voice counts, too')
-    g = Rig()                                        # only the relay is on: the notes are heard over the radio, too
-    g.play(); g.r.set(False); g.run(0.5); g.r.set(True); g.snd.take(); g.audio.take()
-    g.r.mute(); g.run(0.6)
-    check(g.snd.take() == ['say 1'] and g.audio.take() == ['vmute 1', 'chime 0', 'play 2'], 'notes without our source')
+    check(g.audio.take()[0] == 'level 6', 'told before the first word')
+    g.r.set_level(-6)
+    check(g.audio.take() == ['level -6'], 'live')
 
 
 def t_voice():
@@ -521,8 +525,6 @@ def t_voice():
     g.car.ev = [('mix', 0, 1)]; g.run(0.2)
     check('hush' not in g.snd.take(), 'the car\'s own map voice speaks on')
     g.car.ev = [('mix', 0, 0)]; g.run(0.2)
-    g.r.mute(); g.run(1); g.r.mute()
-    check([x for x in g.audio.take() if x.startswith('vmute')] == ['vmute 1'] * 2 and not g.r.vmute, 'MUTE on the wheel does not switch it on')
     g.r.on_audio('quiet voice'); g.run(3); g.snd.take()
     g.r.set_voice(True)
     check(g.audio.take()[-1:] == ['vmute 0'], 'on, live')
@@ -531,10 +533,6 @@ def t_voice():
     g.audio.take()
     g.r.set_voice(False); g.run(0.5)
     check(g.audio.take()[0] == 'vmute 1' and 'say 0' in g.snd.take() and g.r.say is None, 'off in the middle of one: it stops, the channel is closed')
-    g.r.set_voice(True); g.r.mute()
-    check(g.r.vmute, 'MUTE on the wheel as ever')
-    g.r.set_voice(True)
-    check(not g.r.vmute and g.audio.take()[-1] == 'vmute 0', 'switched on in the menu ends it')
     g = Rig(on=False, navi=True)
     g.r.set_voice(False)
     check(g.audio.take() == [], 'no cpaudio yet: nothing is sent')
@@ -979,18 +977,20 @@ def t_cpaudio_voice(tmp):
     del lines[:]
     say(0.5)
     check(not [x for x in lines if 'voice' in x and not x.startswith('st')], 'switched off: not even announced')
-    a.put('chime 0')
-    check(wait('audible voice'), 'the notes are')
+    a.put('vmute 0')
+    was = sum([v for m, v in b if v > 4000]) / float(len(on))
+    a.put('level 6')
+    tv = threading.Thread(target=say, args=(0.6,))
+    tv.start()
+    check(wait('audible voice'), 'on again')
     a.put('play 2')
-    check(wait('quiet voice'), 'and end')
+    wait('quiet voice', 6.0)
     a.put('play 0')
     wait('player end')
-    pcm = open(out, 'rb').read()
-    n = 960 * 4
-    seen = [(level(pcm[i:i + n], 880, 0, 0.02), level(pcm[i:i + n], 660, 0, 0.02)) for i in range(0, len(pcm) - n + 1, n)]
-    hi = [i for i, (x, y) in enumerate(seen) if x > 2000 and x > 2 * y]
-    lo = [i for i, (x, y) in enumerate(seen) if y > 2000 and y > 2 * x]
-    check(hi and lo and 2 <= len(hi) <= 6 and 2 <= len(lo) <= 6 and hi[-1] < lo[0], 'two notes, down: %r %r' % (hi, lo))
+    tv.join()
+    now = [v for m, v in levels(open(out, 'rb').read()) if v > 4000]
+    ratio = sum(now) / max(1, len(now)) / was
+    check(1.85 < ratio < 2.1, 'level 6: twice as loud (%.2f)' % ratio)
     a.close()
 
 
@@ -1052,7 +1052,7 @@ def t_receiver(tmp):
 def main():
     tmp = tempfile.mkdtemp(prefix='cp_music_')
     try:
-        for f in (t_now_playing, t_frame, t_line, t_scroll, t_gate, t_relay_basic, t_relay_silent, t_say, t_mute, t_voice, t_tile, t_relay_driver, t_relay_vr,
+        for f in (t_now_playing, t_frame, t_line, t_scroll, t_gate, t_relay_basic, t_relay_silent, t_say, t_voice, t_level, t_chosen_by_voice, t_tile, t_relay_driver, t_relay_vr,
                   t_relay_blocked, t_relay_share, t_relay_off, t_relay_text, t_serve):
             f()
         t_log(tmp)

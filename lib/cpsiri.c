@@ -19,6 +19,7 @@
  *                                     -> "port N"; call = people are talking, not Siri
  *   listen                            the button was pressed: the microphone is open whatever Siri is saying
  *   close                             the stream is over: the microphone closes now, the speaker when it has said all
+ *   level DB                          how loud the other side is, -12..12 dB (from the start: 0)
  *   quit
  * stdout: port N | error TEXT | mic start | mic ok FORM | mic end RC | player start | player end RC | st KEY=VALUE ...
  *
@@ -54,6 +55,7 @@ void cp_aead_encrypt(const uint8_t key[32], const uint8_t nonce[12], const uint8
 
 #include "cpdsp.h"
 #include "cperr.h"
+#include "cplevel.h"
 
 #define RATE 16000
 #define FRAME 320                       /* 20 ms, one packet to the phone */
@@ -155,6 +157,7 @@ static uint16_t last_seq;
 static int64_t got_ms;
 /* is Siri speaking? (times are when the sound is heard) */
 static int64_t loud_from, loud_to;
+static float level = 1.0f;
 /* the two device processes */
 static int want_dev, player_run, rec_run;
 static int mic_live;                    /* samples are coming */
@@ -762,6 +765,7 @@ static int play_once(void)
                 under += stream_on;
             }
         }
+        level_run(s, BLOCK, level);     /* before the echo canceller is told what the speakers say */
         for (int i = 0; i < BLOCK; i++)
             e += (float)s[i] * (float)s[i];
         if (e > LOUD_RMS * LOUD_RMS * BLOCK) {
@@ -1001,6 +1005,10 @@ int main(int argc, char **argv)
         else if (!strcmp(w[0], "listen")) {
             pthread_mutex_lock(&mu);
             loud_from = loud_to = 0;
+            pthread_mutex_unlock(&mu);
+        } else if (!strcmp(w[0], "level") && n == 2) {
+            pthread_mutex_lock(&mu);
+            level = level_of(atoi(w[1]));
             pthread_mutex_unlock(&mu);
         } else if (!strcmp(w[0], "close"))
             close_stream();

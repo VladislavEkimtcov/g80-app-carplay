@@ -18,7 +18,7 @@
  *   play 1|2|0                 1 = start the player and send sound; 2 = only the voice, through the voice player
  *                              (over the car's own source); 0 = fade out, end the player
  *   vmute 1|0                  spoken directions are not heard and not reported (the driver switched them off)
- *   chime 1|0                  two short notes in the voice lane, up or down
+ *   level DB                   how loud the voice lane is, -12..12 dB (from the start: 0)
  *   quit
  * stdout, one event per line:
  *   port LANE N | error TEXT | audible LANE | quiet voice | player start | player ready | player end RC
@@ -52,6 +52,7 @@ int cp_aead_decrypt(const uint8_t key[32], const uint8_t nonce[12], const uint8_
                     const uint8_t *ct_tag, uint32_t ct_len, uint8_t *out);
 
 #include "cperr.h"
+#include "cplevel.h"
 
 #define RATE 48000
 #define BLOCK 480                       /* 10 ms */
@@ -93,6 +94,7 @@ static int want_play, quitting, mixer_done;
 static int target = RATE * 80 / 1000;
 static const char *player_cmd, *voice_cmd;
 static int vmute;
+static float level = 1.0f;               /* of the voice lane */
 /* gains are Q15; ramps advance once per frame */
 static int32_t duck_gain = 32768, duck_to = 32768, duck_step = 1;
 static int64_t duck_ms;
@@ -355,6 +357,8 @@ static void mix_block(int16_t *out, int32_t *fade, int fade_to, int mode)
     int16_t m[BLOCK * 2], v[BLOCK * 2];
     pthread_mutex_lock(&mu);
     int hm = mode == 1 && lane_take(&L[MEDIA], m), hv = lane_take(&L[VOICE], v);
+    if (hv)
+        level_run(v, BLOCK * 2, level);
     int64_t now = mono_ms(), quiet = L[VOICE].heard_ms > duck_ms ? L[VOICE].heard_ms : duck_ms;
     if (duck_to < 32768 && now - quiet > DUCK_STUCK_MS) {
         duck_to = 32768;
@@ -558,37 +562,11 @@ static void ramp(int32_t to, int ms)
     pthread_mutex_unlock(&mu);
 }
 
-/* Two notes of 90 ms, E and A: up = directions on, down = off. They go the way of a direction, even a muted one. */
-static void chime(int up)
+static void set_level(int db)
 {
-    static const float W[2] = { 6.2831853f * 659.26f / RATE, 6.2831853f * 880.0f / RATE };
-    enum { NOTE = RATE * 9 / 100 };
-    uint8_t be[4 * 480];
     pthread_mutex_lock(&mu);
-    for (int k = 0; k < 2; k++) {
-        /* a sine by its recurrence: no libm here */
-        float w = W[up ? k : 1 - k], c = 1.0f - w * w / 2 + w * w * w * w / 24, y0 = 0, y1 = w - w * w * w / 6;
-        for (int i = 0; i < NOTE; i += 480) {
-            for (int j = 0; j < 480; j++) {
-                int at = i + j, left = NOTE - at;
-                float env = at < 240 ? at / 240.0f : left < 2400 ? left / 2400.0f : 1.0f, y = 2 * c * y1 - y0;
-                int v = (int)(5000.0f * env * y0);
-                y0 = y1;
-                y1 = y;
-                be[4 * j] = be[4 * j + 2] = (uint8_t)((unsigned)v >> 8);
-                be[4 * j + 1] = be[4 * j + 3] = (uint8_t)v;
-            }
-            lane_put(&L[VOICE], be, 480);
-        }
-    }
-    if (L[VOICE].fd < 0)
-        L[VOICE].primed = 0;
-    L[VOICE].heard_ms = mono_ms();
-    int told = L[VOICE].told;
-    L[VOICE].told = 1;
+    level = level_of(db);
     pthread_mutex_unlock(&mu);
-    if (!told)
-        say("audible voice");
 }
 
 static void set_vmute(int on)
@@ -631,7 +609,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--target-ms") && v)
             target = atoi(v) * (RATE / 1000), i++;
         else if (!strcmp(argv[i], "--version")) {
-            puts("cpaudio 2");
+            puts("cpaudio 3");
             return 0;
         } else {
             fprintf(stderr, "cpaudio: bad argument %s\n", argv[i]);
@@ -670,8 +648,8 @@ int main(int argc, char **argv)
             set_play(atoi(a) == 2 && voice_cmd ? 2 : atoi(a) == 1);
         else if (!strcmp(c, "vmute") && a)
             set_vmute(atoi(a) == 1);
-        else if (!strcmp(c, "chime") && a)
-            chime(atoi(a) == 1);
+        else if (!strcmp(c, "level") && a)
+            set_level(atoi(a));
         else if (!strcmp(c, "quit"))
             break;
         else

@@ -18,7 +18,6 @@ meego (as cp_tp.py does for the HUD street):
         say away         the car's own map has the channel now: ours is over, nothing is sent
         say again        the car closed it in the middle of ours: opened once more
         mix|say mine     the helper before this one was killed with the channel open: it can be closed from here
-        hush             the car's map voice (0x0112 00) off, now: the driver has switched directions off
         now SRC MUTE [SRC MUTE]     what the car plays now (also 61). It is sent again after each channel closed here,
                          or a source like SiriusXM stays silent (docs/54 section 10). The second one: at the end of this
                          process instead of the first, when the first ends with us
@@ -98,7 +97,7 @@ class _Mix(object):
 
 class Gate(object):
     """What may be sent now. offer(line) -> None or 'refused <why>'; take() -> ('mix', 0|1) | ('say', 0|1) |
-    ('hush',) | ('main', src, mute) | ('text', payload) | ('query',) | ('back',) | None."""
+    ('main', src, mute) | ('text', payload) | ('query',) | ('back',) | None."""
 
     def __init__(self, clock=time.time):
         self.clock = clock
@@ -114,8 +113,6 @@ class Gate(object):
         self.resend = None               # the waiting repeat of it
         self.back_at = None
         self.mixed = [('mix', _Mix()), ('say', _Mix())]
-        self.hush = False
-        self.hushes = []
 
     def offer(self, line):
         p = line.split()
@@ -194,14 +191,6 @@ class Gate(object):
             m = dict(self.mixed)[c]
             m.next = 0 if m.open else None
             return None
-        if c == 'hush' and len(p) == 1:
-            now = self.clock()
-            self.hushes = [t for t in self.hushes if now - t < 60.0]
-            if len(self.hushes) >= MIX_PER_MIN:
-                return 'refused hush: too many'
-            self.hushes.append(now)
-            self.hush = True
-            return None
         if c == 'text' and len(p) == 2:
             try:
                 b = cp_tp.unhex(p[1])
@@ -224,7 +213,7 @@ class Gate(object):
                 w.append(0.0)
             if m.open:
                 w.append(max(0.0, m.kept + MIX_KEEP_S - now))
-        if self.query or self.hush:
+        if self.query:
             w.append(0.0)
         if self.main is not None or self.resend is not None:
             w.append(max(0.0, self.last_main + MAIN_GAP - now))
@@ -236,9 +225,6 @@ class Gate(object):
 
     def take(self):
         now = self.clock()
-        if self.hush:
-            self.hush = False
-            return ('hush',)
         for c, m in self.mixed:
             if m.open and m.next is None and now - m.kept >= MIX_KEEP_S:
                 m.next = 0
@@ -288,7 +274,7 @@ class Gate(object):
         self.main = self.text = self.resend = self.back_at = None
         for _c, m in self.mixed:
             m.open, m.next = False, None
-        self.taken = self.shown = self.hush = False
+        self.taken = self.shown = False
         return out
 
 
@@ -323,9 +309,9 @@ def dbus_caller():
             audio.ProcessAudioControlMessage(dbus.UInt16(CMD_MAIN), dbus.Byte(op[1]), dbus.Byte(op[2]),
                                              ignore_reply=True)
             bus.flush()
-        elif op[0] in CHANNEL or op[0] == 'hush':
-            ch, on = (MAP_CH, 0) if op[0] == 'hush' else (CHANNEL[op[0]], op[1])
-            audio.ProcessAudioControlMessage(dbus.UInt16(CMD_MIX), dbus.Byte(ch), dbus.Byte(on), ignore_reply=True)
+        elif op[0] in CHANNEL:
+            audio.ProcessAudioControlMessage(dbus.UInt16(CMD_MIX), dbus.Byte(CHANNEL[op[0]]), dbus.Byte(op[1]),
+                                             ignore_reply=True)
             bus.flush()
         elif op[0] == 'text':
             bus.call_blocking(cp_tp.MICOM, cp_tp.MICOM_PATH, cp_tp.MICOM_IF, cp_tp.TP_METHOD, 'ay',
@@ -355,8 +341,6 @@ def serve(fd=0, out=None, call=None):
                 say('ok main 0x%02x %d' % (op[1], op[2]))
             elif op[0] in CHANNEL:
                 say('ok %s %d' % (op[0], op[1]))
-            elif op[0] == 'hush':
-                say('ok hush')
             elif op[0] == 'text':
                 say('ok text %d' % (len(op[1]) - 3))
             else:

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Emulator only (audio_emulator_e2e.sh): directions over the car's own source, MUTE and SEEK on the wheel, a call, and
+"""Emulator only (audio_emulator_e2e.sh): directions over the car's own source, SEEK on the wheel, a call, and
 the music relay (spec 80 sections 11 and 12) against the real Xorg, UISM, MICOM manager and ALSA. The real
 cp_music.py, cp_siri.py, cp_snd.py, cpaudio, cpsiri and cpkeys; the iPhone and the microphone are stand-ins. The
 emulated card has no hw:0,1: the music plays on plughw:0,0 here. Guest root, Python 2.6."""
@@ -65,7 +65,7 @@ class World(object):
         self.s = V.make(os.path.join(HERE, 'cpsiri'), os.path.join(HERE, 'cpkeys'), lambda a: True, lambda: True,
                         speech=self.m.speech, log=self.say, outdir=HERE, on=False, sound=True, mic_status=None, clock_ioctl=0,
                         recorder='exec %s %s mic' % (sys.executable, os.path.join(HERE, 'siri_e2e_guest.py')),
-                        extra=lambda: {'mute': self.m.mute_mode(), 'media': int(self.m.holds()), 'call': 0},
+                        extra=lambda: {'media': int(self.m.holds()), 'call': 0},
                         press=self.press)
         self.key = 0
 
@@ -76,8 +76,6 @@ class World(object):
 
     def press(self, name, down):
         self.pressed.append((name, down))
-        if name == 'mute':
-            self.m.mute()
 
     def direction(self, secs=1.5, then=None):
         """A spoken direction as the phone sends it: a stream of its own, silence around the words."""
@@ -168,28 +166,14 @@ def main():
 
     w.direction(2.5, then=lambda: b.press(MUTE))
     got = t.new(2.5)
-    check(w.m.vmute and not has(got, 'KEY P'), 'MUTE while it speaks: directions off, the car saw no button: %r' % got)
-    w.direction()
-    got = t.new(1)
-    check(got == [], 'the next one is not heard: %r' % got)
-    map_voice(1)
-    got = t.new(1.5)
-    check(got == [MAP, MAP_END], 'nor the car\'s own map voice: %r' % got)
-    b.press(MUTE)
-    got = t.new(1.5)
-    check(has(got, 'KEY P[F5]') == 1 and w.m.vmute, 'a press while nobody speaks is the car\'s own mute: %r' % got)
-    b.press(MUTE)
-    t.new(1.5)
+    check(has(got, 'KEY P[F5]') == 1 and has(got, SAY) == 1, 'MUTE while it speaks is the car\'s own: %r' % got)
     b.press(MUTE, 1.0)
     got = t.new(2.5)
-    check(not w.m.vmute and not has(got, 'KEY P') and got[:1] == [SAY], 'held: on again, two notes: %r' % got)
-    map_voice(1)
-    got = t.new(1)
-    map_voice(0)
-    check(got == [MAP] and has(t.new(1), MAP_END), 'the map speaks again: %r' % got)
+    check(has(got, 'KEY P[F5]') == 1 and SAY not in got, 'and held: %r' % got)
+    w.m.set_level(6)
     w.direction()
     got = t.new(1.5)
-    check(got == [SAY, SAY_END], 'and so do ours: %r' % got)
+    check(got == [SAY, SAY_END], 'a direction after it, louder: %r' % got)
 
     # two voices, two switches: the button on the car's map and CarPlay's own in its menu
     face(1)

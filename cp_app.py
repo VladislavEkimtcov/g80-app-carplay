@@ -527,6 +527,8 @@ class App(object):
                 self.to_engine('hud-clear')
             elif m[1] in P.TOGGLE_BY_ID:
                 self.toggle_setting(m[1])
+            elif m[1] in P.LEVEL_BY_ID:
+                self.step_level(m[1])
             else:
                 self.log('menu: unknown item %s' % m[1])
 
@@ -535,6 +537,8 @@ class App(object):
             label = P.menu_toggle_label(mid, self.cfg.get(key, 0) == 1)
             if label:
                 self.send('menu-label %s %s' % (mid, label))
+        for mid, key, _ in P.MENU_LEVELS:
+            self.send('menu-label %s %s' % (mid, P.menu_level_label(mid, self.cfg.get(key, 0))))
 
     def save_config_updates(self, updates):
         path = os.path.join(self.data_dir, 'config.txt')
@@ -573,6 +577,14 @@ class App(object):
         if note:
             self.send('notice %s' % note)
         self.log('menu: %s=%d (%s)' % (key, new_val, 'saved' if ok else 'not saved'))
+
+    def step_level(self, menu_id):
+        key = P.LEVEL_BY_ID[menu_id][1]
+        db = self.cfg[key] = P.next_level(self.cfg.get(key, 0))
+        ok = self.save_config_updates({key: db})
+        self.send('menu-label %s %s' % (menu_id, P.menu_level_label(menu_id, db)))
+        self.to_engine('set %s %d' % (key, db))
+        self.log('menu: %s=%d (%s)' % (key, db, 'saved' if ok else 'not saved'))
 
     def on_key(self, name, status, n):
         act = P.key_action(name, status, n, self.cfg.get('JOG', 'knob'), live=self.word == 'live')

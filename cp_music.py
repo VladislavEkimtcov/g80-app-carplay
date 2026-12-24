@@ -36,6 +36,8 @@ VOICE_DEV = 'plughw:0,0'                # where the car's own prompts play
 PCM_48K_STEREO = 0x8000                  # the AirPlay audioFormat bit
 # sources that speak over the driver's own for a moment and then hand back (TTS, traffic, VR; 0xFE = mute)
 TRANSIENT = (0xD3, 0xD4, 0xE0, 0xE1, 0xE2, 0xE3, 0xE5, 0xFE)
+# commands of the car's voice recognition that ask for a source, a station or a song (AppVR's COMMAND_ID_T, AV_MODE_*)
+VR_SOURCE = frozenset([100, 105, 108, 109, 110, 111, 112, 113, 114, 117, 118, 122, 123, 124, 125, 126, 127])
 CLUSTER_ID = 0x114
 
 
@@ -195,7 +197,9 @@ def state_frame(op=0x07, track=0, secs=None):
 # ------------------------------------------------------------------ the factory's MICOM log
 class SourceLog(object):
     """New '01 10 SRC MUTE' (main source) and '01 12 CH ON' (mixed channel) lines of the car's log. Our own
-    calls are logged by the same process, so they come back here too."""
+    calls are logged by the same process, so they come back here too. ('chose', n, 0): the driver asked the car's voice
+    command for a source. The car then sends 01 10 as it also does after a cancelled one; only this line tells (docs/54 §10)."""
+    CHOSE = re.compile(br'OnHandleVehicleVRCommand C\[(\d+)\]')
     LINE = re.compile(r'MMus\[\d+\]:.*MW to Micom\(6\) ?: ?01 (10|12) 00 02 ([0-9a-fA-F]{2}) ([0-9a-fA-F]{2})')
 
     def __init__(self, path=CAR_LOG, back=2 * 1024 * 1024):
@@ -222,6 +226,10 @@ class SourceLog(object):
                 m = self.LINE.search(line.decode('ascii', 'replace'))
                 if m:
                     out.append(('main' if m.group(1) == '10' else 'mix', int(m.group(2), 16), int(m.group(3), 16)))
+            elif b'OnHandleVehicleVRCommand C[' in line:
+                m = self.CHOSE.search(line)
+                if m and int(m.group(1)) in VR_SOURCE:
+                    out.append(('chose', int(m.group(1)), 0))
         return out
 
     def start(self):
@@ -370,6 +378,7 @@ class Relay(object):
     AGAIN_S = 0.5                        # refused because somebody speaks: asked again after this
     REASSERT_S = 0.5                     # after VR closed, before the source is taken back
     MIX_CLOSED_S = 1.5
+    CHOSE_S = 10.0                       # asked by voice: the source that comes within this is the driver's
     RETRY_S = (1.0, 2.0, 4.0)
     FIGHTS = 6                           # taken back at most so often a minute, then the car wins
     REARM_S = 3.0                        # silence that proves the phone took the pause
@@ -381,7 +390,7 @@ class Relay(object):
     SETTLE_S = 0.4                       # title and artist may come in two messages
 
     def __init__(self, snd, audio, source, pause=None, can=None, log=None, clock=time.time,
-                 hold_s=15.0, on=True, navi=False, voice=True):
+                 hold_s=15.0, on=True, navi=False, voice=True, level=0):
         self.snd, self.audio, self.source, self.can = snd, audio, source, can
         self.pause = pause or (lambda: None)
         self.log_out = log or (lambda s: None)
@@ -390,9 +399,7 @@ class Relay(object):
         self.on = on
         self.navi = navi                 # directions are heard over the car's own source too
         self.voice = voice               # the menu's switch for CarPlay's own directions; the car's map is not its business
-        self.vmute = False               # MUTE on the wheel: CarPlay's and the car map's are off (until the session ends)
         self.speaking = False            # a direction is being spoken
-        self.chiming = False
         self.say = None                  # our prompt over the car's own source: ask, lead, play, end
         self.say_at = self.say_kept = -1e9
         self.say_sent = []               # our own channel lines, still to be seen in the car's log
@@ -417,6 +424,8 @@ class Relay(object):
         self.again_at = None             # refused because somebody speaks; the wish stays
         self.alert = False               # the stream is a ringtone
         self.map_at = None
+        self.chose_at = None             # the driver asked the car's voice command for a source
+        self.level = level               # of the directions, dB
         self.mix_open = set()
         self.mix_closed_at = None
         self.reassert_at = None
@@ -436,7 +445,7 @@ class Relay(object):
         self.stopped = False
         self.siri = False                # Siri is open: the phone has closed its music for it, and will be back
         self.siri_at = -1e9
-        self.count = {'claims': 0, 'yields': 0, 'texts': 0, 'errors': 0, 'says': 0, 'hushed': 0}
+        self.count = {'claims': 0, 'yields': 0, 'texts': 0, 'errors': 0, 'says': 0}
         self.note = None                 # shown instead of the song (who is calling)
         self.sent_114 = None
 
@@ -497,8 +506,10 @@ class Relay(object):
             return True
         if not self.audio.start():
             return False
-        if self._silent():
+        if not self.voice:
             self.audio.put('vmute 1')
+        if self.level:
+            self.audio.put('level %d' % self.level)
         return True
 
     def teardown(self, types=None):
@@ -517,7 +528,7 @@ class Relay(object):
     def command(self, plist):
         """The phone's /command: duckAudio before a spoken direction, unduckAudio after it."""
         kind = plist.get('type')
-        if kind not in ('duckAudio', 'unduckAudio') or (self._silent() and kind == 'duckAudio'):
+        if kind not in ('duckAudio', 'unduckAudio') or (not self.voice and kind == 'duckAudio'):
             return                               # nothing will be said: the music stays as loud as it is
         p = plist.get('params')
         p = p if isinstance(p, dict) else plist
@@ -550,48 +561,25 @@ class Relay(object):
             self.lock.release()
 
     def set_voice(self, on):
-        """The menu: CarPlay's spoken directions, over its own music and over the car's source. On also ends what MUTE on
-        the wheel switched off, or the switch would seem dead."""
+        """The menu: CarPlay's spoken directions, over its own music and over the car's source."""
         self.lock.acquire()
         try:
             self.log('CarPlay\'s directions switched %s in the menu' % ('on' if on else 'off'))
             self.voice = on
-            if on:
-                self.vmute = False
             if self.audio.alive():
-                self.audio.put('vmute %d' % self._silent())
-            if not on and self.say is not None and not self.chiming:
+                self.audio.put('vmute %d' % (not on))
+            if not on and self.say is not None:
                 self._say_stop()
         finally:
             self.lock.release()
 
-    def _silent(self):
-        return self.vmute or not self.voice
-
-    def mute(self):
-        """MUTE on the wheel: directions off or on, the car's own map voice too. A chime says which."""
+    def set_level(self, db):
+        """The menu: how loud the directions are, in dB against what the phone sends."""
         self.lock.acquire()
         try:
-            if self.stopped or not self._audio_up():
-                return
-            self.vmute = not self.vmute
-            self.log('directions switched %s by the driver' % ('off' if self.vmute else 'on'))
-            self.audio.put('vmute %d' % self._silent())
-            if self.vmute and cp_snd.MAP_CH in self.mix_open:
-                self._hush()
-            self.chiming = True
-            self.audio.put('chime %d' % (not self.vmute))
-        finally:
-            self.lock.release()
-
-    def mute_mode(self):
-        """For cpkeys: 0 = MUTE is the car's, 1 = held it is ours, 2 = a direction is spoken now: a press is ours too."""
-        self.lock.acquire()
-        try:
-            if self.stopped or not (self.on or self.navi):
-                return 0
-            heard = self.speaking and not self.chiming and (self.state == 'hold' or self.say is not None)
-            return 2 if heard or cp_snd.MAP_CH in self.mix_open else 1
+            self.level = db
+            if self.audio.alive():
+                self.audio.put('level %d' % db)
         finally:
             self.lock.release()
 
@@ -700,7 +688,7 @@ class Relay(object):
             elif p == ['audible', 'voice']:
                 self.speaking = True
             elif p == ['quiet', 'voice']:
-                self.speaking = self.chiming = False
+                self.speaking = False
                 if self.say == 'play':
                     self._say_go('end')
                     self.audio.put('play 0')     # it plays out what it has, then "player end"
@@ -719,7 +707,7 @@ class Relay(object):
             elif p[:2] == ['player', 'end'] or p == ['gone']:
                 ran, self.player, self.ready_at = self.player, False, None
                 if p == ['gone']:
-                    self.speaking = self.chiming = False
+                    self.speaking = False
                     if self.say is not None:
                         self._say_close()
                 # an "end" without a "start" belongs to the player before this one, unless none could be started
@@ -805,14 +793,10 @@ class Relay(object):
             self._say_close()
         self.speaking = False
 
-    def _hush(self):
-        self.count['hushed'] += 1
-        self.snd.put('hush')
-
     def _say_tick(self, now):
         s = self.say
         if s is None:
-            if not self.speaking or not (self.navi or self.chiming) or self.state != 'idle' or self.want or \
+            if not self.speaking or not self.navi or self.state != 'idle' or self.want or \
                     self.siri or self.mix_open:
                 return
             if not self.snd.alive() and not self.snd.start():
@@ -894,7 +878,7 @@ class Relay(object):
         self.audio.put('play 0')
         self._text_off(replay=False)
         self.want = self.interrupted = False
-        self.reassert_at = None
+        self.reassert_at = self.chose_at = None
         self.count['yields'] += 1
         self._phone_off(now)
 
@@ -912,6 +896,11 @@ class Relay(object):
 
     def _car(self, kind, a, b, now):
         """One line of the car's MICOM log."""
+        if kind == 'chose':
+            self.chose_at = now
+            if self.state == 'hold' and self.reassert_at is not None:
+                self._yield(now, *self.base)     # the source came first: two programs write this log
+            return
         if kind == 'mix':
             if a == cp_snd.SAY_CH:
                 own = [x for x in self.say_sent if x[0] == (1 if b else 0)]
@@ -922,8 +911,6 @@ class Relay(object):
                 self.mix_open.add(a)
                 if a == cp_snd.MAP_CH:
                     self.map_at = now
-                    if self.vmute:
-                        self._hush()
             else:
                 if a == cp_snd.SAY_CH and a not in self.mix_open and self.say in ('lead', 'play'):
                     self.log('the car closed the channel in our sentence: opened again')
@@ -942,6 +929,7 @@ class Relay(object):
             self.interrupted = ours
             return
         if not ours:
+            self.chose_at = None                 # this was it
             if self.base is None or self.base[0] != a:
                 self.log('the car\'s source is 0x%02x' % a)
                 if self.state == 'release':
@@ -956,7 +944,8 @@ class Relay(object):
             return
         over = (self.interrupted or bool(self.mix_open) or
                 (self.mix_closed_at is not None and now - self.mix_closed_at < self.MIX_CLOSED_S))
-        if a == self.base[0] and over:
+        chosen, self.chose_at = self.chose_at is not None and now - self.chose_at < self.CHOSE_S, None
+        if a == self.base[0] and over and not chosen:
             self.fights = [t for t in self.fights if now - t < 60.0]
             if len(self.fights) < self.FIGHTS:
                 self.fights.append(now)
@@ -1037,7 +1026,7 @@ class Relay(object):
                 return
             now = self.clock()
             self._can_rx(now)
-            active = self.on or self.navi or self.vmute or self.state != 'idle'      # the map's voice, for MUTE, too
+            active = self.on or self.navi or self.state != 'idle'
             self.say_sent = [x for x in self.say_sent if now - x[1] < 5.0]
             if active and not self.watching:
                 got = self.source.start()        # nobody read the log since: look back for the car's source
@@ -1109,7 +1098,7 @@ class Relay(object):
             self.count['texts'] += 1
 
     def summary(self):
-        return 'music: claims %(claims)d yields %(yields)d texts %(texts)d directions %(says)d hushed %(hushed)d ' \
+        return 'music: claims %(claims)d yields %(yields)d texts %(texts)d directions %(says)d ' \
             'errors %(errors)d' % self.count + \
             ' now-playing %d' % self.np.updates
 
@@ -1138,7 +1127,7 @@ class Relay(object):
 
 
 def make(cpaudio, dev='hw:0,1', pause=None, can=None, log=None, hold_s=15.0, outdir=None,
-         snd_cmd=None, player=None, source=None, on=True, navi=False, voice_player=None, voice=True):
+         snd_cmd=None, player=None, source=None, on=True, navi=False, voice_player=None, voice=True, level=0):
     """The relay with its real helpers and a timer thread; None when it cannot work here."""
     log = log or (lambda s: None)
     cmd = snd_cmd or snd_command()
@@ -1150,7 +1139,7 @@ def make(cpaudio, dev='hw:0,1', pause=None, can=None, log=None, hold_s=15.0, out
     audio = LineProc('cpaudio', [cpaudio, '--player', player or PLAYER % dev,
                                  '--voice-player', voice_player or PLAYER % VOICE_DEV], None, lambda s: box[0].on_audio(s),
                      log, os.path.join(outdir, 'cpaudio.err') if outdir else None)
-    r = Relay(snd, audio, source or SourceLog(), pause, can, log, hold_s=hold_s, on=on, navi=navi, voice=voice)
+    r = Relay(snd, audio, source or SourceLog(), pause, can, log, hold_s=hold_s, on=on, navi=navi, voice=voice, level=level)
     box.append(r)
 
     def run():

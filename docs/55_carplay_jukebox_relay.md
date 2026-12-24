@@ -18,7 +18,7 @@ and 13 (tile). **[M]** measured, **[S]** read in factory source or symbols, **[R
 3. The factory map's own channel, `0x00`: **the next step** for 2. MICOM lowers the source and brings it back by itself
    there, and only there ([54](54_carplay_audio_mic_probe_card.md) §10). To be proven with our own sound.
 
-MUTE on the wheel switches both voices, CarPlay's and the car map's, off and on. Each has its own switch, too: `CarPlay
+MUTE on the wheel is the car's own (CarPlay used it from 1.7.0 to 1.8.0). Each voice has its own switch: `CarPlay
 directions` in CarPlay's menu, and the voice button in the car map's volume pop-up (spec §11.6).
 
 Calls: [56](56_carplay_siri.md) §6.
@@ -54,8 +54,7 @@ In the emulator, with the real UISM and MICOM manager and a pretend phone sendin
 | RADIO pressed while CarPlay plays | let go within 0.1 s, Pause sent to the phone, nothing given back |
 | Receiver killed | text cleared, source given back by the helper, no process left |
 | Directions with the car's source playing | only `0x00` (1.7.0: `0x2A`) opens and closes; no `0x0110` |
-| MUTE pressed during one; after it a direction, and the car map's channel `0x00` opened | the factory sees no key; nothing played; `0x00` closed at once |
-| MUTE pressed while nobody speaks | the factory's own F5 |
+| MUTE pressed or held, also during a direction | the factory's own F5 |
 | SEEK with our source, and without | the phone's; the factory's F6 |
 | A 43-character song | one window a second to the cluster's text line, cleared at the end |
 

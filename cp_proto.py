@@ -160,13 +160,15 @@ def parse_engine_line(line):
 
 def parse_app_line(line):
     """app -> engine: ('fg',) ('bg',) ('quit',) ('start',) ('hud-clear',) ('jog', n) ('media', which, 0|1)
-    ('knob-btn', 'reset') ('knob-btn', which, 0|1) ('knob-tilt', x, y) ('set', key, 0|1); None if invalid."""
+    ('knob-btn', 'reset') ('knob-btn', which, 0|1) ('knob-tilt', x, y) ('set', key, 0|1 or dB); None if invalid."""
     p = line.strip().split()
     if not p:
         return None
     if p[0] in ('fg', 'bg', 'quit', 'start', 'hud-clear') and len(p) == 1:
         return (p[0],)
     if p[0] == 'set' and len(p) == 3 and p[1] in TOGGLE_KEYS and p[2] in ('0', '1'):
+        return ('set', p[1], int(p[2]))
+    if p[0] == 'set' and len(p) == 3 and p[1] in LEVEL_KEYS and p[2] in LEVEL_WORDS:
         return ('set', p[1], int(p[2]))
     if p[0] == 'jog' and len(p) == 2:
         try:
@@ -298,6 +300,9 @@ CONFIG = {
     'NAVI': (0, 'int', 0, 1),
     # CarPlay's own spoken directions, wherever they are heard; the car map's voice has its own button (section 11.6)
     'NAVI_VOICE': (1, 'int', 0, 1),
+    # how loud they are, and Siri and calls, in dB against what the iPhone sends (owner, 2026-12-24)
+    'NAVI_LEVEL': (0, 'int', -12, 12),
+    'SIRI_LEVEL': (0, 'int', -12, 12),
     # CALL and END on the wheel for the phone's own calls (section 12.4): declares two iAP2 messages no phone was seen
     # accepting yet, so not in the menu; a try that fails is not repeated (Documents/carplay/call_keys.txt)
     'CALL_KEYS': (0, 'int', 0, 1),
@@ -346,6 +351,27 @@ MENU_TOGGLES = (
 )
 TOGGLE_KEYS = tuple([t[1] for t in MENU_TOGGLES])
 TOGGLE_BY_ID = dict([(t[0], t) for t in MENU_TOGGLES])
+# Volumes: each tap is the next step, then from the start again (taken up at once, also by a running session)
+MENU_LEVELS = (
+    ('siri-level', 'SIRI_LEVEL', 'Siri and call volume'),
+    ('navi-level', 'NAVI_LEVEL', 'Directions volume'),
+)
+LEVEL_STEPS = ((-6, 'Low'), (0, 'Normal'), (6, 'Loud'), (10, 'Loudest'))
+LEVEL_KEYS = tuple([t[1] for t in MENU_LEVELS])
+LEVEL_WORDS = tuple([str(db) for db in range(-12, 13)])
+LEVEL_BY_ID = dict([(t[0], t) for t in MENU_LEVELS])
+
+
+def next_level(db):
+    """The step after db; a value of one's own in config.txt goes to the next louder step."""
+    up = [v for v, _ in LEVEL_STEPS if v > db]
+    return up[0] if up else LEVEL_STEPS[0][0]
+
+
+def menu_level_label(menu_id, db):
+    """'Directions volume: Loud' for a volume's item id, or None."""
+    t = LEVEL_BY_ID.get(menu_id)
+    return None if t is None else '%s: %s' % (t[2], dict(LEVEL_STEPS).get(db, '%+d dB' % db))
 
 # Switches that a running CarPlay session takes up only in part (owner, 2026-12-23: say so when one is changed):
 # (key, new value) -> what is missing until the iPhone connects again

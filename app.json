@@ -11,6 +11,8 @@
  ],
  "menu_more":[
    {"id":"voice","label":"CarPlay directions: On","stay":true},
+   {"id":"siri-level","label":"Siri and call volume: Normal","stay":true},
+   {"id":"navi-level","label":"Directions volume: Normal","stay":true},
    {"id":"warm-boot","label":"Prewarm at boot: On","stay":true}
  ],
  "service":{"exec":"bin/carplay-service"},

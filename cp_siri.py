@@ -5,7 +5,7 @@ buttons for CarPlay (spec 80 section 12).
     voice button --> lib/cpkeys (held = Siri, pressed = the car's own voice command) --> Siri --requestSiri--> iPhone
     iPhone --SETUP type 100 with input--> Siri --> lib/cpsiri (speakers plughw:0,0, microphone hw:1,0,3, echo out)
                                           Siri --> cp_snd.py (meego) --> MICOM 0x0112 01: the car's voice channel
-    SEEK, MUTE, CALL, END --> lib/cpkeys --> Siri --> the receiver (song keys, directions off, iAP2 call control)
+    SEEK, CALL, END --> lib/cpkeys --> Siri --> the receiver (song keys, iAP2 call control)
 
 Everything here runs only while a CarPlay session is live. The sound path is there with "Enable audio relay" or "Siri
 on voice button" (`sound`), the voice button's hold only with the second (`on`). The buttons go back to the car when
@@ -143,7 +143,7 @@ class Siri(object):
     KEY_WAIT = (2.0, 10.0, 60.0)         # between two tries to take the button
 
     def __init__(self, keys, audio, snd, source=None, ask=None, ready=None, speech=None, log=None, clock=time.time,
-                 on=True, sound=None, extra=None, press=None):
+                 on=True, sound=None, extra=None, press=None, level=0):
         self.keys, self.audio, self.snd, self.source = keys, audio, snd, source
         self.ask = ask or (lambda action: False)
         self.ready = ready or (lambda: True)
@@ -152,8 +152,9 @@ class Siri(object):
         self.clock = clock
         self.on = on                     # the voice button's hold is Siri's
         self.sound = on if sound is None else sound      # the phone's two-way streams are played
-        self.extra = extra or (lambda: {})               # what cpkeys is to know besides: {'mute': 0..2, 'media': 0|1, 'call': 0|1}
-        self.press = press or (lambda name, down: None)  # next, prev, call, end, mute
+        self.extra = extra or (lambda: {})               # what cpkeys is to know besides: {'media': 0|1, 'call': 0|1}
+        self.press = press or (lambda name, down: None)  # next, prev, call, end
+        self.level = level               # of what the phone says, dB
         self.told = {}
         self.kind = None                 # the open stream: siri or call
         self.lock = threading.RLock()
@@ -220,12 +221,31 @@ class Siri(object):
         self.now_told, self.snd_at = None, self.clock()
         return self.snd.start()
 
+    def _audio_up(self):
+        if self.audio.alive():
+            return True
+        if not self.audio.start():
+            return False
+        if self.level:
+            self.audio.put('level %d' % self.level)
+        return True
+
+    def set_level(self, db):
+        """The menu: how loud Siri and calls are, in dB against what the phone sends."""
+        self.lock.acquire()
+        try:
+            self.level = db
+            if self.audio.alive():
+                self.audio.put('level %d' % db)
+        finally:
+            self.lock.release()
+
     # -- the car's voice channel, the microphone, the speakers
     def _begin(self, arm=True):
         """Channel, microphone and speakers open: at the hold, so that they are ready when the phone listens.
         arm=False: "open" does it, after its answer (the phone waits for that)."""
         now = self.clock()
-        if not self.audio.alive() and not self.audio.start():
+        if not self._audio_up():
             return False
         if not self._snd_up():
             self.log('no way to open the car\'s voice channel')
@@ -343,8 +363,8 @@ class Siri(object):
                 self.ask(PREWARM)
                 return
             w = line.split()
-            if w[:1] == ['mute'] or (len(w) == 2 and w[0] in self.WORDS and w[1] in ('0', '1')):
-                down = w[1:] != ['0']
+            if len(w) == 2 and w[0] in self.WORDS and w[1] in ('0', '1'):
+                down = w[1] == '1'
                 self.count['presses'] += down
                 if down:
                     self.log('button: %s' % w[0])
@@ -475,6 +495,7 @@ class Siri(object):
         for kind, ch, val in self.source.poll():
             if kind == 'main':
                 self._source(ch, val)
+            if kind != 'mix':
                 continue
             if ch == 0x01:
                 own = [x for x in self.sent if x[0] == (1 if val else 0)]
@@ -501,8 +522,7 @@ class Siri(object):
                 self.snd.put('again')
 
     def _live(self, now):
-        more = self.extra()
-        want = (self.on or self.sound or bool(more.get('mute'))) and self.ready()
+        want = (self.on or self.sound) and self.ready()
         if want and not self.live:
             self.live = True
             self.busy.clear()
@@ -515,7 +535,7 @@ class Siri(object):
             self.key_fails, self.key_at = 0, now
             self.passing = False
             # their start takes a second: before the first press, not at it
-            self.audio.alive() or self.audio.start()
+            self._audio_up()
             if self._snd_up() and self.src is None:
                 self.snd.put('query')                    # not in the log: a radio that plays since long ago
         elif self.live and not want:
@@ -553,7 +573,7 @@ class Siri(object):
             self._tell('pass', passing)
             self._tell('siri', self.state == 'ask' or (self.state != 'idle' and self.kind == 'siri'))
             self._tell('voice', self.on)
-            for what in ('mute', 'media', 'call'):
+            for what in ('media', 'call'):
                 self._tell(what, more.get(what, 0))
             s = self.state
             if s != 'idle' and now - self.kept_at >= self.KEEP_S:
@@ -599,7 +619,7 @@ class Siri(object):
 
 def make(cpsiri, cpkeys, ask, ready, speech=None, log=None, hold_ms=500, duplex=0, outdir=None, snd_cmd=None,
          keys_cmd=None, player=None, recorder=None, mic_status=MIC_STATUS, clock_ioctl=1, source=None, on=True, sound=None,
-         extra=None, press=None):
+         extra=None, press=None, level=0):
     """Siri with its real helpers and a timer thread; None when it cannot work here."""
     log = log or (lambda s: None)
     cmd = snd_cmd or cp_music.snd_command()
@@ -620,7 +640,7 @@ def make(cpsiri, cpkeys, ask, ready, speech=None, log=None, hold_ms=500, duplex=
     snd = LineProc('cp_snd', cmd[0], cmd[1], lambda s: box[0].on_snd(s), log)
     # of the log's past only the car's source counts: an old "open" may be from before a restart
     s = Siri(keys, audio, snd, source or cp_music.SourceLog(), ask, ready, speech, log, on=on,
-             sound=sound, extra=extra, press=press)
+             sound=sound, extra=extra, press=press, level=level)
     box.append(s)
 
     def run():

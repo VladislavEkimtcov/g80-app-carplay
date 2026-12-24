@@ -1,5 +1,5 @@
 #!/bin/bash
-# Emulator E2E: directions over the car's own source, MUTE and SEEK on the wheel, a call and the music relay (spec 80
+# Emulator E2E: directions over the car's own source, SEEK on the wheel, a call and the music relay (spec 80
 # sections 11, 12) against the car's real Xorg, UISM and MICOM manager. audio_e2e_guest.py says what it checks. The
 # iPhone and the microphone are stand-ins.
 #

@@ -34,7 +34,7 @@ class World(A.World):
         self.s = V.make(os.path.join(HERE, 'cpsiri'), os.path.join(HERE, 'cpkeys'), lambda a: True, lambda: True,
                         speech=self.m.speech, log=self.say, outdir=HERE, on=False, sound=True, mic_status=None, clock_ioctl=0,
                         player=null, recorder='exec %s %s mic' % (sys.executable, os.path.join(HERE, 'siri_e2e_guest.py')),
-                        extra=lambda: {'mute': 0, 'media': int(self.m.holds()), 'call': 0})
+                        extra=lambda: {'media': int(self.m.holds()), 'call': 0})
         self.share = H.make(lambda: self.who, self.say)
         for x in (self.m, self.s):
             H.attach(self.share, x)

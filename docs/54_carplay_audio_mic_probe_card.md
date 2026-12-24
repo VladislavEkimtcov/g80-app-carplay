@@ -163,5 +163,10 @@ The microphone while the USB port is in device mode (same chip).
 * So: after closing a mixed channel other than `0x00` or `0x70`, send `0x0110 <what is on now> 00`. "What is on now" can be
   `0x61`, when an app plays through the Jukebox source: resending the car's own source then would end its music.
 * A prompt over the car's source belongs on `0x00`. Not yet proven with our own sound (§9).
+* **A source chosen by voice** [M: emulator, the real UISM, AppVR's own message, 2026-12-24]. The car's voice command always ends with
+  `01 12 01 00`, then `01 10 <source that was on> 00`: cancelled, timed out, or "SiriusXM" while SiriusXM was on already. For an app
+  that plays over SiriusXM these look alike, and it must stop for the last one only. The unit's log tells them apart: before the
+  channel closes, UISM writes `OnHandleVehicleVRCommand C[n]` when AppVR sent a command. `n`: 100 change the source, 105, 108 to 114,
+  117, 118, 122 to 127 a station, channel or song; 101 to 104, 106, 107, 115 and 119 to 121 choose no source (AppVR's `COMMAND_ID_T`).
 * **After 1.7.1 CarPlay does both** (spec 80 §11.6, §12): Siri's and calls' `0x01` is followed by the source, directions use
-  `0x00`. Run in the emulator; that SiriusXM is heard again and that the source only goes down for a direction, a drive must show.
+  `0x00`. **In the car (2026-12-23, CarPlay 1.8.0) SiriusXM comes back after Siri, news and music** [O].

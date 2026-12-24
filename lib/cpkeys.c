@@ -1,6 +1,6 @@
 /* cpkeys: the steering wheel's buttons for CarPlay (spec 80 section 12). Voice: held = CarPlay's Siri, pressed = the
- * car's own voice command. MUTE: held, or pressed while a direction is spoken = directions off or on. SEEK while
- * CarPlay is the car's source: the phone's next / previous. CALL and END while the phone's own call rings or runs.
+ * car's own voice command. SEEK while CarPlay is the car's source: the phone's next / previous. CALL and END while the
+ * phone's own call rings or runs. MUTE is always the car's (1.7.0 to 1.8.0 took it when held; owner, 2026-12-24).
  *
  * UISM starts the factory voice recognition on the button's DOWN edge, so a hold can only be told from a press by
  * holding the press back. This process grabs the car's button device (EVIOCGRAB) and puts a uinput stand-in in front
@@ -14,12 +14,11 @@
  *   siri 1|0     Siri is open: every voice press is Siri's, from its down edge
  *   pass 1|0     the car is using its microphone (call, own voice command): every key goes to the car
  *   voice 1|0    0 = the voice button is the car's alone (from the start: 1)
- *   mute 0|1|2   1 = MUTE held is ours; 2 = a direction is spoken now: a press is ours too (from the start: 0)
  *   media 1|0    SEEK is ours (from the start: 0)
  *   call 1|0     CALL and END are ours (from the start: 0)
  *   hb           the receiver lives (once a second; none for 6 s: every key goes to the car until the next one)
  *   quit
- * stdout: ready | pre | hold | up | tap | mute | next 1|0 | prev 1|0 | call 1|0 | end 1|0 | error TEXT
+ * stdout: ready | pre | hold | up | tap | next 1|0 | prev 1|0 | call 1|0 | end 1|0 | error TEXT
  *   pre = held for 250 ms, hold = this press is Siri's (now down), up = its release, tap = a short press, sent on
  *   A release always goes the way its press went.
  *
@@ -49,7 +48,6 @@ enum { V_IDLE, V_WAIT, V_SIRI, V_PASS };
 
 #define K_CALL 61
 #define K_END 62
-#define K_MUTE 63
 
 /* the keys that are ours or the car's as a whole: from their press to their release */
 enum { G_MEDIA, G_CALL };
@@ -62,11 +60,9 @@ static const struct { int code, group; const char *down, *up; } PLAIN[] = {
 
 typedef struct {
     int voice, longk, hold_ms, pre_ms;
-    int siri, pass, voice_on, mute_on, media, call;
+    int siri, pass, voice_on, media, call;
     int v, pre_said, long_down;
     int64_t t0, up_at;                  /* up_at: when a sent-on press is released, 0 = none */
-    int m;                              /* MUTE: V_IDLE, V_WAIT, V_SIRI = ours, V_PASS */
-    int64_t mt0, mup_at;
     int taken[N_PLAIN];
 } logic_t;
 
@@ -79,55 +75,6 @@ static void tap_end(logic_t *g)
         g->up_at = 0;
         emit(g->voice, 0);
     }
-}
-
-static void mute_end(logic_t *g)
-{
-    if (g->mup_at) {
-        g->mup_at = 0;
-        emit(K_MUTE, 0);
-    }
-}
-
-static void mute_tick(logic_t *g, int64_t now)
-{
-    if (g->mup_at && now >= g->mup_at)
-        mute_end(g);
-    if (g->m != V_WAIT)
-        return;
-    if (g->pass) {
-        g->m = V_PASS;
-        emit(K_MUTE, 1);
-    } else if (now - g->mt0 >= g->hold_ms) {
-        g->m = V_SIRI;
-        say("mute");
-    }
-}
-
-static void on_mute(logic_t *g, int val, int64_t now)
-{
-    if (val == 1) {
-        mute_end(g);
-        if (g->pass || !g->mute_on) {
-            g->m = V_PASS;
-            emit(K_MUTE, 1);
-        } else if (g->mute_on == 2) {
-            g->m = V_SIRI;
-            say("mute");
-        } else {
-            g->m = V_WAIT;
-            g->mt0 = now;
-        }
-    } else if (val == 0) {
-        int was = g->m;
-        g->m = V_IDLE;
-        if (was == V_WAIT) {            /* the car's own mute, as long as the press was */
-            emit(K_MUTE, 1);
-            g->mup_at = now + TAP_GAP_MS;
-        } else if (was == V_PASS)
-            emit(K_MUTE, 0);
-    } else if (g->m == V_PASS)
-        emit(K_MUTE, val);
 }
 
 static int on_plain(logic_t *g, int code, int val)      /* 1 = it is not the car's */
@@ -150,7 +97,6 @@ static int on_plain(logic_t *g, int code, int val)      /* 1 = it is not the car
 
 static void on_tick(logic_t *g, int64_t now)
 {
-    mute_tick(g, now);
     if (g->up_at && now >= g->up_at)
         tap_end(g);
     if (g->v != V_WAIT)
@@ -179,10 +125,6 @@ static void on_key(logic_t *g, int code, int val, int64_t now)
             return;                     /* and a release goes the way its press went */
         g->long_down = val != 0;
         emit(code, val);
-        return;
-    }
-    if (code == K_MUTE) {
-        on_mute(g, val, now);
         return;
     }
     if (code != g->voice) {
@@ -224,9 +166,8 @@ static void on_key(logic_t *g, int code, int val, int64_t now)
 static int setting(logic_t *g, const char *name, int n)
 {
     int *to = !strcmp(name, "siri") ? &g->siri : !strcmp(name, "pass") ? &g->pass : !strcmp(name, "voice") ? &g->voice_on :
-              !strcmp(name, "mute") ? &g->mute_on : !strcmp(name, "media") ? &g->media : !strcmp(name, "call") ? &g->call :
-              NULL;
-    if (!to || n < 0 || n > (to == &g->mute_on ? 2 : 1))
+              !strcmp(name, "media") ? &g->media : !strcmp(name, "call") ? &g->call : NULL;
+    if (!to || n < 0 || n > 1)
         return 0;
     *to = n;
     return 1;
@@ -308,11 +249,7 @@ static int64_t next_ms(const logic_t *g, int64_t now)       /* until on_tick has
         w = g->t0 + (g->pre_said ? g->hold_ms : g->pre_ms) - now;
     if (g->up_at && (w < 0 || g->up_at - now < w))
         w = g->up_at - now;
-    if (g->mup_at && (w < 0 || g->mup_at - now < w))
-        w = g->mup_at - now;
-    if (g->m == V_WAIT && (w < 0 || g->mt0 + g->hold_ms - now < w))
-        w = g->mt0 + g->hold_ms - now;
-    return (g->v == V_WAIT || g->up_at || g->m == V_WAIT || g->mup_at) && w < 0 ? 0 : w;
+    return (g->v == V_WAIT || g->up_at) && w < 0 ? 0 : w;
 }
 
 static void put(int type, int code, int val)
@@ -546,7 +483,7 @@ static int run(logic_t *g, const char *buttons, const char *uinput)
         if (alone)
             g->pass = 1;                /* nobody to answer: the car gets every key */
         on_tick(g, now);
-        if (end && ((!any_down() && !g->up_at && !g->mup_at) || now >= end))
+        if (end && ((!any_down() && !g->up_at) || now >= end))
             break;
         int64_t w = next_ms(g, now);
         if (w < 0 || w > 500)

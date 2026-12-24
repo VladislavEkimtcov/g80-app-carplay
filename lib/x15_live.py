@@ -739,13 +739,11 @@ class Live15(L14.Live):
         self.send_hid(2, [0])
 
     def wheel(self, name, down):
-        """A button of the steering wheel that is CarPlay's now (cp_siri.py): SEEK, MUTE, CALL, END."""
+        """A button of the steering wheel that is CarPlay's now (cp_siri.py): SEEK, CALL, END."""
         res = ''
         self.touched()
         if name in ('next', 'prev'):             # held = the phone winds, as with the keys on its own headset
             self.send_hid(2, [common.MEDIA_INDEX[name] if down else 0])
-        elif name == 'mute' and MUSIC is not None:
-            MUSIC.mute()
         elif name in ('call', 'end') and down and CALLS is not None:
             res = CALLS.key(name)
         if down:
@@ -881,6 +879,8 @@ class Live15(L14.Live):
                 res = navi_voice_set(parts[2] == '1')
             elif len(parts) == 2 and parts[0] == 'S' and parts[1] in ('0', '1'):
                 res = siri_set(self, parts[1] == '1')
+            elif len(parts) == 3 and parts[0] in ('S', 'V') and parts[1] == 'level' and parts[2].lstrip('-').isdigit():
+                res = level_set(parts[0], int(parts[2]))
             common.append_log(self.input_path, '%.3f %s -> %s\n' % (time.time() - self.t0, ' '.join(parts), res))
 
     def _send_knob_locked(self, wheel=0):
@@ -1306,7 +1306,8 @@ def music_relay(rx=None):
                               pause=lambda: rx and rx.music_pause(), can=can, log=A.log,
                               hold_s=common.env_float('MUSIC_HOLD', 15.0, 2, 600),
                               outdir=common.env_str('TMP', '/tmp/g80x15'), on=on('MUSIC'), navi=on('NAVI'),
-                              voice=os.environ.get('X15_NAVI_VOICE', '1') != '0')
+                              voice=os.environ.get('X15_NAVI_VOICE', '1') != '0',
+                              level=common.env_int('NAVI_LEVEL', 0, -12, 12))
         NO_RELAY[0] = MUSIC is None
         if MUSIC is not None:
             share(MUSIC)
@@ -1341,6 +1342,16 @@ def navi_voice_set(want):
     if MUSIC is not None:
         MUSIC.set_voice(want)
     return 'CarPlay directions %s' % ('on' if want else 'off')
+
+
+def level_set(which, db):
+    """The MENU's volumes, live: 'S' Siri and calls, 'V' CarPlay's directions; dB."""
+    db = max(-12, min(12, db))
+    os.environ['X15_SIRI_LEVEL' if which == 'S' else 'X15_NAVI_LEVEL'] = str(db)
+    to = SIRI if which == 'S' else MUSIC
+    if to is not None:
+        to.set_level(db)
+    return '%s %+d dB' % ('Siri' if which == 'S' else 'directions', db)
 
 
 def calls_start(outdir):
@@ -1378,9 +1389,9 @@ def calls_start(outdir):
 
 def wheel_wants(ready=lambda: False):
     """What the wheel's buttons are for now (cpkeys)."""
-    out = {'mute': 0, 'media': 0, 'call': 0}
+    out = {'media': 0, 'call': 0}
     if MUSIC is not None:
-        out['mute'], out['media'] = MUSIC.mute_mode(), int(MUSIC.holds())
+        out['media'] = int(MUSIC.holds())
     if CALLS is not None:
         import x6_carplay as X6
         took = X6.IDENTIFIED[0] == 'calls'
@@ -1409,7 +1420,8 @@ def siri_start(rx):
                             hold_ms=common.env_int('SIRI_HOLD_MS', 500, 200, 900),
                             duplex=common.env_int('SIRI_DUPLEX', 0, 0, 1),
                             outdir=common.env_str('TMP', '/tmp/g80x15'),
-                            on=on('SIRI'), sound=on('SIRI') or on('MUSIC'), extra=lambda: wheel_wants(rx.siri_ready), press=rx.wheel)
+                            on=on('SIRI'), sound=on('SIRI') or on('MUSIC'), extra=lambda: wheel_wants(rx.siri_ready), press=rx.wheel,
+                            level=common.env_int('SIRI_LEVEL', 0, -12, 12))
         if SIRI is not None:
             share(SIRI)
         A.log('siri: %s' % ('on' if SIRI is not None else 'not available'))

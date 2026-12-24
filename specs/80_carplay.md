@@ -415,7 +415,7 @@ The prime never switches the port and never talks to a phone. It writes nothing 
 Its status is in `stage/prime.txt`, and its result line goes to `service.log`
 (`boot prime ended (...): state=done port=ready chip_cert=... native_lib=...`).
 
-## 11. Music and directions on the car's speakers (1.4.2, directions and MUTE 1.7.0, 2026-12-23; host-tested and run in the emulator against the real UISM and MICOM manager, not yet on the car)
+## 11. Music and directions on the car's speakers (1.4.2, directions 1.7.0; used in the car since 2026-12-23)
 
 **Off by default** (`MUSIC=0`; MENU → `Enable audio relay`: music, the song on the cluster, directions over it, calls and
 voice apps, §12) until the car has proven it. `NAVI=0`, MENU → `Directions over radio`, is §11.6. What is known from the
@@ -447,6 +447,9 @@ iPhone ── type 100 media / 101 voice, RTP over UDP ──► lib/cpaudio ─
   Within 1.5 s of a closing `0x0112`, or after a mute or a transient source, ours is taken back after 0.5 s; at most
   6 times a minute, then the car keeps it. And nothing counts as the driver's choice before our own `0x61` has been in the
   log (or 2 s after it was sent): until then it is another app that gives the car's source back, and only what we go back to.
+* **A source asked for by voice is the driver choosing** (1.9.0). "SiriusXM" said to the car's own voice command while SiriusXM
+  lies under ours ends with the very lines of a cancelled command, so ours was taken back (owner, 2026-12-24). UISM's line
+  `OnHandleVehicleVRCommand C[n]` before them tells the two apart (docs/54 §10): the car's next source within 10 s is then the driver's.
 * **A busy or missing device:** the source is given back, 3 more tries (1, 2, 4 s), then not until the next stream.
 * **Directions alone** (radio playing) never take the source; §11.6 plays them. Siri and calls are §12.
 * **A ringtone** (`audioType alert`) is played as music is; the car's own source is back 3 s after it, not after 15.
@@ -462,7 +465,7 @@ iPhone ── type 100 media / 101 voice, RTP over UDP ──► lib/cpaudio ─
 * **SEEK on the wheel** is next and previous on the phone while our source is on (held: the phone winds), else the car's.
 * `Documents/carplay/music_last.txt`: the events of the last sessions, newest first, 64 KB at most (sources, streams, counts; no song names).
 
-### 11.6 Directions over the car's own source, and MUTE
+### 11.6 Directions over the car's own source
 
 `NAVI=1`: a spoken direction (type 101) while the radio, USB or a disc plays. Its source stays; the channel
 of the car's own map voice is opened for it, `0x0112 00` (up to 1.7.1 `2A`), and the words go to `plughw:0,0`, where the factory's prompts play.
@@ -481,17 +484,14 @@ of the car's own map voice is opened for it, `0x0112 00` (up to 1.7.1 `2A`), and
   sentence waits for its end.
 * `plughw:0,0` is exclusive: busy → that one direction is given up, logged.
 
-**MUTE on the wheel** (with either switch on):
+**MUTE on the wheel is the car's own.** 1.7.0 to 1.8.0 took it when it was held, or pressed during a direction. In the car a long
+press opened the car's Bluetooth Siri, and the owner wanted the binding gone (2026-12-24). The factory's own setting `Mute
+Navigation Guidance` silences the car map's voice for 10 s: a fixed timer in UISM (docs/54 §6).
 
-| MUTE | Does |
-|---|---|
-| pressed while a direction is spoken, CarPlay's or the car map's | directions off, until switched on again |
-| held 0.5 s, at any time | directions off, or on again |
-| pressed at any other time, or during a call or voice command | the car's own mute, as ever |
-
-Two notes tell which: down = off, up = on. Off means both: CarPlay's directions are not played and do not lower the music,
-and the car's own map voice is closed as it opens (`0x0112 00 00`, "hush"; its first 0.2 s or so may be heard). The factory's own setting `Mute Navigation Guidance` does it for 10 s: a fixed timer in
-UISM (docs/54 §6). Nothing in UISM is changed; with its setting on, UISM no longer sees the presses that are ours.
+**How loud** (1.9.0; owner, 2026-12-24): MENU → `Directions volume` (`NAVI_LEVEL`) and `Siri and call volume` (`SIRI_LEVEL`), in dB
+against what the iPhone sends: -6 Low, 0 Normal, 6 Loud, 10 Loudest; live, saved, kept for the next session. `level DB` to
+cpaudio (the voice lane only, the music stays) and to cpsiri, there before the echo canceller learns what the speakers
+say. Raised, peaks above two thirds bend towards full scale instead of being cut (`lib/cplevel.h`); 0 changes no bit.
 
 **Two voices, two switches** (owner, 2026-12-23; after 1.7.0). Neither changes the other:
 
@@ -499,11 +499,9 @@ UISM (docs/54 §6). Nothing in UISM is changed; with its setting on, UISM no lon
 |---|---|
 | the talking head in the volume pop-up of the car's map (docs/54 §6) | the car map's voice only |
 | MENU → `CarPlay directions` (`NAVI_VOICE`, default on, saved) | CarPlay's directions only, over its music and over the car's source; the music is not lowered for them |
-| MUTE on the wheel, as above | both, until the next such press or the end of the session |
 
 The car map being muted does not matter to CarPlay's directions: the button is AppNavi's own, and in the car our beeps on `2A`
-and `00` were heard with the map's voice muted and with it on (docs/54 §8). Switched on in the menu,
-CarPlay's directions also end a MUTE from the wheel; switched off there, the wheel does not bring them back.
+and `00` were heard with the map's voice muted and with it on (docs/54 §8).
 
 Known gaps: with MUSIC switched on during a session, sound starts with the phone's next stream and the song appears
 from the next session on (the phone is asked for it when it connects). RADIO
@@ -511,7 +509,7 @@ pressed while the car's own source is already FM steps to the next band and is s
 
 Tests: `test_cp_music.py` (the relay against a scripted car, `cp_snd.py`'s allow-list, `cpaudio` with real encrypted
 packets into a real-time stand-in for `aplay`: level, byte order, ducking, losses, a direction by itself, the notes; SETUP
-on the real receiver). `audio_emulator_e2e.sh` (30 checks: directions, MUTE, SEEK, the car's map voice, the two voice switches, a call, music, with
+on the real receiver). `audio_emulator_e2e.sh` (directions, SEEK, MUTE as the car's own, the car's map voice, the two voice switches, a call, music, with
 the real Xorg, UISM, MICOM manager and ALSA, and with the map card in the slot the real AppNavi). `cp_snd.py` can open and close `0x01` and `0x00`, and nothing else.
 
 ### 11.7 Sharing the car's sound with other apps (`cp_share.py`; launcher 1.11.0, `G80_AUDIO=1`)

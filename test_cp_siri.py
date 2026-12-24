@@ -338,19 +338,25 @@ def t_calls():
     check(r.s.open_stream(dict(CALL, audioType='default'), b'\x01' * 32) == 7000, 'an app that asks for the microphone')
     r.s.set(False, False)
     check(r.s.state == 'idle' and r.s.open_stream(CALL, b'\x01' * 32) is None, 'switched off in the middle')
-    got, wants = [], {'mute': 1, 'media': 0, 'call': 0}
-    r = Rig(on=False, sound=False, extra=lambda: wants, press=lambda n, d: got.append((n, d)))
+    got, wants = [], {'media': 0, 'call': 0}
+    r = Rig(on=False, sound=True, extra=lambda: wants, press=lambda n, d: got.append((n, d)))
     r.run(0.2)
-    check(r.keys.on and r.s.open_stream(CALL, b'\x01' * 32) is None, 'only MUTE: the buttons, no talk')
     r.clear()
-    wants.update({'mute': 2, 'media': 1})
+    wants.update({'media': 1})
     r.run(0.1)
-    check('mute 2' in r.keys.got and 'media 1' in r.keys.got, 'told at once')
+    check('media 1' in r.keys.got, 'told at once')
     r.run(3)
-    check(r.keys.got.count('mute 2') >= 3, 'and once a second')
+    check(r.keys.got.count('media 1') >= 3, 'and once a second')
+    check(not [k for k in r.keys.got if k.startswith('mute')], 'MUTE is not ours')
     for l in ('next 1', 'next 0', 'mute', 'call 1', 'junk 1', 'end 2'):
         r.s.on_keys(l)
-    check(got == [('next', True), ('next', False), ('mute', True), ('call', True)], 'presses: %r' % got)
+    check(got == [('next', True), ('next', False), ('call', True)], 'presses: %r' % got)
+    r.audio.got[:] = []
+    r.s.set_level(6)
+    check(r.audio.got == ['level 6'], 'the volume, live')
+    r.audio.on = False
+    r.run(0.1)
+    check(r.s.open_stream(CALL, b'\x01' * 32) and r.audio.got[1].startswith('level 6'), 'a new cpsiri is told first: %r' % r.audio.got[:3])
     sent = []
     c = V.Calls(lambda m, b: sent.append((m, b)) or True)
     check(bytes(bytearray(c.start_body())) == b'\0\4\0\0\0\4\0\1\0\4\0\2\0\4\0\3\0\4\0\4', '0x4154 body')
@@ -506,7 +512,7 @@ def t_keys(tmp):
             elif c < 0.3:
                 script.append('%d pass %d' % (t, rnd.randint(0, 1)))
             elif c < 0.45:
-                script.append('%d %s %d' % (t, rnd.choice(('voice', 'mute', 'media', 'call')), rnd.randint(0, 1)))
+                script.append('%d %s %d' % (t, rnd.choice(('voice', 'media', 'call')), rnd.randint(0, 1)))
             else:
                 down[k] = 1 - down.get(k, 0)
                 script.append('%d key %d %d' % (t, k, down[k]))
@@ -526,12 +532,8 @@ def t_keys(tmp):
     check(True, 'random keys')
     # MUTE, SEEK, CALL and END
     MD, MU = '%d key 63 1', '%d key 63 0'
-    check(sim([MD % 0, MU % 100]) == ['key 63 1', 'key 63 0'], 'MUTE: the car\'s, at once, while we want nothing')
-    check(sim(['0 mute 1', MD % 10, MU % 130, '300 tick']) == ['key 63 1', 'key 63 0'], 'pressed: the car\'s mute')
-    check(sim(['0 mute 1', MD % 10, '520 tick', MU % 900]) == ['mute'], 'held: directions')
-    check(sim(['0 mute 2', MD % 10, '20 mute 1', MU % 900]) == ['mute'], 'pressed while a direction is spoken: directions, once')
-    check(sim(['0 mute 2', '0 pass 1', MD % 10, MU % 900]) == ['key 63 1', 'key 63 0'], 'a call in the car: its mute')
-    check(sim(['0 mute 1', MD % 10, '200 pass 1', MU % 900]) == ['key 63 1', 'key 63 0'], 'a call while it is held back')
+    check(sim([MD % 0, MU % 100]) == ['key 63 1', 'key 63 0'], 'MUTE: the car\'s, at once')
+    check(sim([MD % 0, '520 tick', '950 tick', MU % 1900]) == ['key 63 1', 'key 63 0'], 'held: the car\'s as well (owner, 2026-12-24)')
     seek = ['%d key 64 1', '%d key 64 0', '%d key 17 1', '%d key 17 0']
     check(sim([k % (10 * i + 10) for i, k in enumerate(seek)]) == ['key 64 1', 'key 64 0', 'key 17 1', 'key 17 0'], 'SEEK: the car\'s')
     check(sim(['0 media 1'] + [k % (10 * i + 10) for i, k in enumerate(seek)]) == ['next 1', 'next 0', 'prev 1', 'prev 0'], 'or ours')
@@ -541,7 +543,7 @@ def t_keys(tmp):
           ['call 1', 'call 0', 'end 1', 'end 0', 'key 61 1', 'key 61 0'], 'CALL and END')
     check(sim(['0 voice 0', D % 10, '700 tick', '950 key 76 1', '950 key 76 0', U % 2000]) ==
           ['key 59 1', 'key 76 1', 'key 76 0', 'key 59 0'], 'the voice button switched off')
-    check(sim(['0 mute 3', '0 media 2', '0 nonsense 1', MD % 10, MU % 20]) == ['key 63 1', 'key 63 0'], 'bad settings change nothing')
+    check(sim(['0 mute 1', '0 media 2', '0 nonsense 1', MD % 10, MU % 20]) == ['key 63 1', 'key 63 0'], 'bad settings change nothing')
     p = subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     out = p.communicate(b'')[0]
     check(p.returncode == 3 and out.startswith(b'error'), 'no devices: an error, no hang')
@@ -1108,7 +1110,7 @@ def t_glue(tmp):
 
     class Relay(object):
         def __init__(self):
-            self.got, self.playing, self.mode, self.src = [], False, 1, False
+            self.got, self.playing, self.src = [], False, False
 
         def __getattr__(self, name):
             return lambda *a: self.got.append((name,) + a)
@@ -1116,9 +1118,6 @@ def t_glue(tmp):
         def play(self):
             self.got.append(('play',))
             return self.playing
-
-        def mute_mode(self):
-            return self.mode
 
         def holds(self):
             return self.src
@@ -1143,15 +1142,13 @@ def t_glue(tmp):
             os.environ.pop(k, None)
         rx, r = Rx(), Relay()
         X15.MUSIC, X15.CALLS, X15.SIRI = None, None, None
-        check(X15.wheel_wants() == {'mute': 0, 'media': 0, 'call': 0}, 'nothing on: every button is the car\'s')
+        check(X15.wheel_wants() == {'media': 0, 'call': 0}, 'nothing on: every button is the car\'s')
         X15.MUSIC = r
-        r.mode, r.src = 2, True
-        check(X15.wheel_wants() == {'mute': 2, 'media': 1, 'call': 0}, 'the relay says what it wants')
+        r.src = True
+        check(X15.wheel_wants() == {'media': 1, 'call': 0}, 'the relay says what it wants')
         rx.wheel('next', True); rx.wheel('next', False); rx.wheel('prev', True); rx.wheel('prev', False)
         ix = X15.common.MEDIA_INDEX
         check(rx.sent == [(2, [ix['next']]), (2, [0]), (2, [ix['prev']]), (2, [0])], 'SEEK: down and up: %r' % rx.sent)
-        rx.wheel('mute', True)
-        check(r.got[-1] == ('mute',), 'MUTE')
         rx.wheel('call', True); rx.wheel('end', True)
         check(len(rx.sent) == 4, 'CALL and END without calls: nothing')
         del rx.sent[:]
@@ -1170,6 +1167,11 @@ def t_glue(tmp):
               and os.environ['X15_MUSIC'] == '0', 'the two switches, live')
         X15.navi_voice_set(False)
         check(r.got[-1] == ('set_voice', False) and os.environ['X15_NAVI_VOICE'] == '0', 'CarPlay\'s own directions, live')
+        X15.level_set('V', 6)
+        check(r.got[-1] == ('set_level', 6) and os.environ['X15_NAVI_LEVEL'] == '6', 'their volume')
+        X15.level_set('S', 99)
+        check(os.environ['X15_SIRI_LEVEL'] == '12', 'Siri\'s, kept for the next receiver, within its limits')
+        os.environ.pop('X15_SIRI_LEVEL'); os.environ.pop('X15_NAVI_LEVEL')
         # the fuse
         X15.calls_start(d)
         check(X15.CALLS is None and not os.path.exists(fuse), 'CALL_KEYS is off: nothing is declared')

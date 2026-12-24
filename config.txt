@@ -77,14 +77,15 @@ MUSIC=0
 MUSIC_DEV=hw:0,1
 MUSIC_HOLD=15
 # MENU > Directions over radio: spoken directions over whatever the car itself plays (radio, USB); its source stays.
-# With this or the relay on, MUTE on the wheel, held, or pressed while a direction is spoken, switches directions off
-# until the next such press (two notes down = off, up = on), the car's own map voice too. A press at any other time is
-# the car's own mute. The car's setting "Mute Navigation Guidance" does the same for 10 seconds only.
 NAVI=0
 # MENU > CarPlay directions: 0 = CarPlay's spoken directions are silent (over the relay's music and over the radio). Only
 # CarPlay's: the car map's own voice has its own button, the talking head in the map's volume pop-up, and neither changes
-# the other. Switching it on also ends a MUTE from the wheel.
+# the other.
 NAVI_VOICE=1
+# MENU > Directions volume, Siri and call volume: louder or quieter than the iPhone sends them, in dB (-12 to 12; the
+# menu's steps: -6 Low, 0 Normal, 6 Loud, 10 Loudest). The volume knob works as ever while one of them speaks.
+NAVI_LEVEL=0
+SIRI_LEVEL=0
 # Siri on the steering wheel's voice button (MENU > Siri on voice button), only while CarPlay runs: hold the
 # button (SIRI_HOLD_MS milliseconds) = CarPlay's Siri through the car's microphone and speakers; press it = the
 # car's own voice command, as ever. SIRI_DUPLEX=1 never closes the microphone, even before the echo canceller has

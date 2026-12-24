@@ -352,10 +352,11 @@ def test_port_pure():
     check(aj.get('menu_item') == {'id': 'hud-clear', 'label': 'Clear navi arrow'},
           'app.json: MENU item Clear navi arrow (launcher 1.5.0)')
     check([it['id'] for it in aj['menu_items']] == ['hud-clear', 'ride-out', 'on-plug', 'music', 'navi', 'siri']
-          and [it['id'] for it in aj['menu_more']] == ['voice', 'warm-boot'],
+          and [it['id'] for it in aj['menu_more']] == ['voice', 'siri-level', 'navi-level', 'warm-boot'],
           'app.json: 6 menu_items (launchers before 1.9.0 drop an app with more), the rest in menu_more')
-    check([it['label'] for it in aj['menu_items'][1:] + aj['menu_more']]
-          == [P.menu_toggle_label(m, P.CONFIG[k][0] == 1) for m, k, _ in P.MENU_TOGGLES],
+    labels = dict([(it['id'], it['label']) for it in aj['menu_items'][1:] + aj['menu_more']])
+    check(labels == dict([(m, P.menu_toggle_label(m, P.CONFIG[k][0] == 1)) for m, k, _ in P.MENU_TOGGLES] +
+                         [(m, P.menu_level_label(m, P.CONFIG[k][0])) for m, k, _ in P.MENU_LEVELS]),
           'app.json: the labels say the defaults')
     check(P.CONFIG['MUSIC'][0] == 0, 'music through the car stays off until the car has proven it')
     check(P.menu_toggle_label('music', True) == 'Enable audio relay: On' and 'MUSIC_TITLE' not in P.CONFIG
@@ -368,6 +369,15 @@ def test_port_pure():
           in open(os.path.join(HERE, 'lib', 'x15_live.py')).read(), 'the same for CarPlay\'s own directions')
     check(all([len(P.menu_toggle_label(mid, v)) <= 30 for mid, _, _ in P.MENU_TOGGLES for v in (True, False)]),
           'app.json: all toggle menu labels fit within 30 chars')
+    check(all([len(P.menu_level_label(m, db)) <= 30 for m, _, _ in P.MENU_LEVELS for db in range(-12, 13)]), 'the volumes\' too')
+    seen = [0]
+    for _ in P.LEVEL_STEPS:
+        seen.append(P.next_level(seen[-1]))
+    check(seen == [0, 6, 10, -6, 0] and P.next_level(3) == 6 and P.next_level(12) == -6, 'volume: louder, then from the start: %r' % seen)
+    check(P.parse_app_line('set SIRI_LEVEL -6') == ('set', 'SIRI_LEVEL', -6) and P.parse_app_line('set NAVI_LEVEL 13') is None
+          and P.parse_app_line('set MUSIC 6') is None and P.parse_config('SIRI_LEVEL=40\n')['SIRI_LEVEL'] == 0, 'volume: checked')
+    check("'%s level %d' % (key[0] if key[0] == 'S' else 'V', val)" in src_e and "parts[1] == 'level'"
+          in open(os.path.join(HERE, 'lib', 'x15_live.py')).read(), 'volume: the engine and the receiver agree')
     check("'HUD_DUMP': self.data_dir or ''" in src_e, 'engine: the relay dumps into Documents/carplay')
     src = open(os.path.join(HERE, 'cp_engine.py')).read()
     check("'NATIVE_AUD': self.cfg['NATIVE_AUD']" in src and "'PIC_COUNT': self.cfg['PIC_COUNT']" in src,
@@ -1331,6 +1341,11 @@ def test_adapter():
         say('menu voice')
         check(lines('menu-label voice CarPlay directions: Off', 2), 'adapter: CarPlay\'s directions toggled Off')
         check('NAVI_VOICE=0' in open(os.path.join(r.data, 'config.txt')).read(), 'adapter: NAVI_VOICE=0 saved')
+        say('menu navi-level')
+        check(lines('menu-label navi-level Directions volume: Loud', 2) and r.wait_event('receiver key V level 6'), 'adapter: the directions\' volume, to the receiver')
+        say('menu siri-level')
+        check(lines('menu-label siri-level Siri and call volume: Loud', 2) and r.wait_event('receiver key S level 6'), 'adapter: Siri\'s')
+        check('SIRI_LEVEL=6' in open(os.path.join(r.data, 'config.txt')).read(), 'adapter: saved')
         check(not lines('notice ', 0.3), 'adapter: no restart pop-up for a switch that works at once')
         say('menu music')
         check(lines('menu-label music Enable audio relay: On', 2), 'adapter: audio relay toggled On')

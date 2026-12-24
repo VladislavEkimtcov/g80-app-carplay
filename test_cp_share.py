@@ -65,9 +65,8 @@ class Snd(object):
 
     def work(self, ops=None):
         for op in ops if ops is not None else iter(self.gate.take, None):
-            if op[0] in ('main', 'mix', 'say', 'hush'):
-                ev = ('main', op[1], op[2]) if op[0] == 'main' else ('mix', S.MAP_CH, 0) if op[0] == 'hush' else \
-                    ('mix', S.CHANNEL[op[0]], op[1])
+            if op[0] in ('main', 'mix', 'say'):
+                ev = ('main', op[1], op[2]) if op[0] == 'main' else ('mix', S.CHANNEL[op[0]], op[1])
                 self.car.log(*ev)
                 self.car.words.append((self, 'ok main 0x%02x %d' % op[1:] if op[0] == 'main' else 'ok %s %s' % (op[0], op[-1])))
 
