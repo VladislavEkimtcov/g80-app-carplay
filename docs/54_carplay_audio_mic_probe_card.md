@@ -168,5 +168,6 @@ The microphone while the USB port is in device mode (same chip).
   that plays over SiriusXM these look alike, and it must stop for the last one only. The unit's log tells them apart: before the
   channel closes, UISM writes `OnHandleVehicleVRCommand C[n]` when AppVR sent a command. `n`: 100 change the source, 105, 108 to 114,
   117, 118, 122 to 127 a station, channel or song; 101 to 104, 106, 107, 115 and 119 to 121 choose no source (AppVR's `COMMAND_ID_T`).
+  Seen in the car on 2026-12-23 with CarPlay 1.8.0: over SiriusXM the sound was taken back, over FM it was let go [M] (docs/47 §11).
 * **After 1.7.1 CarPlay does both** (spec 80 §11.6, §12): Siri's and calls' `0x01` is followed by the source, directions use
   `0x00`. **In the car (2026-12-23, CarPlay 1.8.0) SiriusXM comes back after Siri, news and music** [O].

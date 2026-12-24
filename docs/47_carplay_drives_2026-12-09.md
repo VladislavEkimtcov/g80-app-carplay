@@ -308,3 +308,30 @@ front, the picture counts as up, the decoder runs and AppCamera's window is not 
 0.5 s), it moves the window to the rear half and back after 0.3 s, the HOME + Apps move, decoder kept
 (`cp_view.camera_refresh_due`; lines `camera gone: picture window refresh N`, `... back on top`).
 Car check: after a reverse the picture returns by itself within about 2 s, with those two lines in carplay.log.
+
+## 11. Drives 2026-12-23 (CarPlay 1.7.1 and 1.8.0): lost links, MUTE, a source by voice
+
+**The first 20 s of a ride-out have never helped [car].** The USB link was lost 9 times that day (6 at midday, 3 in the evening), 12 times since
+`RIDE_OUT` exists. In the 11 that ran their time the iPhone did not come back once while the port stayed in CarPlay mode (`RIDE_OUT_SECS`, 20).
+In host mode it was on the bus 3.0 s later, all 7 times the log goes that far:
+
+| Step | s |
+|---|---|
+| waiting in CarPlay mode | 20 |
+| switch back, 10 s of them the quiet gate | 15 to 30 |
+| iPhone on the bus | 3 |
+| picture | 10 to 14 |
+| **together** | **49 to 52** (six drops with a picture at the end) |
+
+So a shorter `RIDE_OUT_SECS` costs nothing that was seen to work and saves as much. Not changed yet. The losses are not Surround's doing: the
+midday card did not have it.
+
+**The iPhone in host mode is an iPod for the car [car, once].** After the first drop of the evening the car's source went to `0x41` (iPod), 5 s later
+to `0x00`, then to `0x10` (FM). After the second it did not. An app that plays through `0x61` reads `0x41` as the driver's choice and stops.
+
+**MUTE held** (1.8.0: CarPlay's directions off): 0.6 s after it the car opened mixed channel `0x08`, its Bluetooth Siri, for 5.3 s. The owner heard
+"the old Siri". MUTE belongs to the car alone since 1.9.0.
+
+**"SiriusXM" by voice over the iPhone's music**, with SiriusXM as the car's source before: `the car is done talking: source taken back` 2.6 s after
+the voice channel closed; the driver then chose by hand. 6 minutes later the same with FM before it worked, because the source was another one.
+That is the case of docs/54 §10, fixed in 1.9.0.
