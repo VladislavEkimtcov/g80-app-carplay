@@ -373,6 +373,14 @@ def test_port_pure():
     seen = [0]
     for _ in P.LEVEL_STEPS:
         seen.append(P.next_level(seen[-1]))
+    check([it.get('range') for it in aj['menu_more']] == [None, P.LEVEL_RANGE, P.LEVEL_RANGE, None] and P.CONFIG['NAVI_LEVEL'][2:] == tuple(P.LEVEL_RANGE[:2]),
+          'app.json: the volumes open the launcher\'s adjuster (launcher 1.12.0)')
+    check(P.parse_launcher_line('menu navi-level -4') == ('menu', 'navi-level', -4) and P.parse_launcher_line('menu navi-level') == ('menu', 'navi-level')
+          and P.parse_launcher_line('menu navi-level x') is None and P.parse_launcher_line('menu a 1 2') is None, 'its line')
+    check([P.parse_config(P.update_config_text('', {'NAVI_LEVEL': db}))['NAVI_LEVEL'] for db in range(-12, 13)] == list(range(-12, 13))
+          and P.parse_config('NAVI_LEVEL=-13\n')['NAVI_LEVEL'] == 0 and P.parse_config('MUSIC=-1\n')['MUSIC'] == 0
+          and P.parse_config('NAVI_LEVEL=--6\n')['NAVI_LEVEL'] == 0, 'every volume saved is read again, also below 0')
+    check(P.menu_level_label('navi-level', 0) == 'Directions volume: Normal' and P.menu_level_label('navi-level', -4) == 'Directions volume: -4 dB', 'its words')
     check(seen == [0, 6, 10, -6, 0] and P.next_level(3) == 6 and P.next_level(12) == -6, 'volume: louder, then from the start: %r' % seen)
     check(P.parse_app_line('set SIRI_LEVEL -6') == ('set', 'SIRI_LEVEL', -6) and P.parse_app_line('set NAVI_LEVEL 13') is None
           and P.parse_app_line('set MUSIC 6') is None and P.parse_config('SIRI_LEVEL=40\n')['SIRI_LEVEL'] == 0, 'volume: checked')
@@ -1342,10 +1350,17 @@ def test_adapter():
         check(lines('menu-label voice CarPlay directions: Off', 2), 'adapter: CarPlay\'s directions toggled Off')
         check('NAVI_VOICE=0' in open(os.path.join(r.data, 'config.txt')).read(), 'adapter: NAVI_VOICE=0 saved')
         say('menu navi-level')
-        check(lines('menu-label navi-level Directions volume: Loud', 2) and r.wait_event('receiver key V level 6'), 'adapter: the directions\' volume, to the receiver')
+        check(lines('menu-label navi-level Directions volume: +6 dB', 2) and r.wait_event('receiver key V level 6'), 'adapter: the directions\' volume, to the receiver')
         say('menu siri-level')
-        check(lines('menu-label siri-level Siri and call volume: Loud', 2) and r.wait_event('receiver key S level 6'), 'adapter: Siri\'s')
-        check('SIRI_LEVEL=6' in open(os.path.join(r.data, 'config.txt')).read(), 'adapter: saved')
+        check(lines('menu-label siri-level Siri and call volume: +6 dB', 2) and r.wait_event('receiver key S level 6'), 'adapter: Siri\'s')
+        for db in (4, 2, 0, -2, -4):           # the launcher's adjuster (1.12.0): the knob turned down
+            say('menu navi-level %d' % db)
+        check(lines('menu-label navi-level Directions volume: -4 dB', 2) and r.wait_event('receiver key V level -4'), 'adapter: turned down, heard at each click')
+        saved = lambda: open(os.path.join(r.data, 'config.txt')).read()
+        end = time.time() + 5
+        while time.time() < end and 'NAVI_LEVEL=-4' not in saved():
+            time.sleep(0.05)
+        check('SIRI_LEVEL=6' in saved() and P.parse_config(saved())['NAVI_LEVEL'] == -4, 'adapter: saved once the knob is still')
         check(not lines('notice ', 0.3), 'adapter: no restart pop-up for a switch that works at once')
         say('menu music')
         check(lines('menu-label music Enable audio relay: On', 2), 'adapter: audio relay toggled On')

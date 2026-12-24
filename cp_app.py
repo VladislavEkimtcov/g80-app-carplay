@@ -390,6 +390,8 @@ class App(object):
         self.auto = P.AutoFront(self.cfg['AUTO_FG'] == 1)
         self.quit_at = None
         self.title_sent = None
+        self.unsaved = {}                # volumes set and not in config.txt yet
+        self.save_at = None
 
     # -- to the launcher
     def send(self, line):
@@ -528,7 +530,7 @@ class App(object):
             elif m[1] in P.TOGGLE_BY_ID:
                 self.toggle_setting(m[1])
             elif m[1] in P.LEVEL_BY_ID:
-                self.step_level(m[1])
+                self.set_level(m[1], m[2] if len(m) == 3 else None)
             else:
                 self.log('menu: unknown item %s' % m[1])
 
@@ -539,6 +541,7 @@ class App(object):
                 self.send('menu-label %s %s' % (mid, label))
         for mid, key, _ in P.MENU_LEVELS:
             self.send('menu-label %s %s' % (mid, P.menu_level_label(mid, self.cfg.get(key, 0))))
+            self.send('menu-value %s %d' % (mid, self.cfg.get(key, 0)))      # launcher 1.12.0: its adjuster
 
     def save_config_updates(self, updates):
         path = os.path.join(self.data_dir, 'config.txt')
@@ -578,13 +581,22 @@ class App(object):
             self.send('notice %s' % note)
         self.log('menu: %s=%d (%s)' % (key, new_val, 'saved' if ok else 'not saved'))
 
-    def step_level(self, menu_id):
+    def set_level(self, menu_id, db=None):
+        """A volume: heard at once, saved when the knob is still. db None = an older launcher's tap: the next step."""
         key = P.LEVEL_BY_ID[menu_id][1]
-        db = self.cfg[key] = P.next_level(self.cfg.get(key, 0))
-        ok = self.save_config_updates({key: db})
+        if db is None:
+            db = P.next_level(self.cfg.get(key, 0))
+        db = self.cfg[key] = max(P.LEVEL_RANGE[0], min(P.LEVEL_RANGE[1], db))
         self.send('menu-label %s %s' % (menu_id, P.menu_level_label(menu_id, db)))
         self.to_engine('set %s %d' % (key, db))
-        self.log('menu: %s=%d (%s)' % (key, db, 'saved' if ok else 'not saved'))
+        self.unsaved[key] = db
+        self.save_at = time.time() + P.LEVEL_SAVE_S
+
+    def save_levels(self):
+        todo, self.unsaved, self.save_at = self.unsaved, {}, None
+        if todo:
+            ok = self.save_config_updates(todo)
+            self.log('menu: %s (%s)' % (' '.join(['%s=%d' % kv for kv in sorted(todo.items())]), 'saved' if ok else 'not saved'))
 
     def on_key(self, name, status, n):
         act = P.key_action(name, status, n, self.cfg.get('JOG', 'knob'), live=self.word == 'live')
@@ -625,6 +637,7 @@ class App(object):
         if self.quit_at is not None:
             return
         self.quit_at = time.time() + QUIT_WAIT_S
+        self.save_levels()
         if self.screen is not None:
             self.show('closing')
         self.to_engine('quit')
@@ -642,6 +655,8 @@ class App(object):
             now = time.time()
             if self.quit_at is not None and now >= self.quit_at:
                 break
+            if self.save_at is not None and not 0 <= self.save_at - now <= P.LEVEL_SAVE_S:     # also when the clock jumped
+                self.save_levels()
             fds = [self.ch.fileno()]
             if self.eng_lines is not None:
                 fds.append(self.eng_lines.fd)

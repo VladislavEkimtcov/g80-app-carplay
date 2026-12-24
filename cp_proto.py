@@ -41,13 +41,15 @@ def engine_running(pid):
 
 
 # ------------------------------------------------------------------ g80app/1
+_INT_RE = re.compile(r'^-?[0-9]{1,6}$')
 KEY_STATUSES = ('press', 'release', 'long', 'cancel')
 
 
 def parse_launcher_line(line):
     """One launcher -> app line as a tuple, or None when it is not valid g80app/1.
     ('hello', lang, w, h) ('fg',) ('bg',) ('quit',) ('lang', code) ('ping', n) ('key', name, status, n)
-    ('menu', id): the app's own menu item was picked (app.json "menu_item", launcher 1.5.0)"""
+    ('menu', id): the app's own menu item was picked (app.json "menu_item", launcher 1.5.0)
+    ('menu', id, n): its number was set (an item with a "range", launcher 1.12.0)"""
     p = line.strip().split()
     if not p:
         return None
@@ -68,6 +70,8 @@ def parse_launcher_line(line):
         return ('ping', p[1])
     if c == 'menu' and len(p) == 2:
         return ('menu', p[1])
+    if c == 'menu' and len(p) == 3 and _INT_RE.match(p[2]):
+        return ('menu', p[1], int(p[2]))
     if c == 'key' and len(p) in (3, 4) and p[2] in KEY_STATUSES:
         n = 0
         if len(p) == 4:
@@ -351,12 +355,15 @@ MENU_TOGGLES = (
 )
 TOGGLE_KEYS = tuple([t[1] for t in MENU_TOGGLES])
 TOGGLE_BY_ID = dict([(t[0], t) for t in MENU_TOGGLES])
-# Volumes: each tap is the next step, then from the start again (taken up at once, also by a running session)
+# Volumes, taken up at once, also by a running session. Launcher 1.12.0 opens its adjuster for them (app.json "range":
+# jog, - and +, a finger on the bar); on an older one each tap is the next of LEVEL_STEPS, then from the start again
 MENU_LEVELS = (
     ('siri-level', 'SIRI_LEVEL', 'Siri and call volume'),
     ('navi-level', 'NAVI_LEVEL', 'Directions volume'),
 )
-LEVEL_STEPS = ((-6, 'Low'), (0, 'Normal'), (6, 'Loud'), (10, 'Loudest'))
+LEVEL_STEPS = (-6, 0, 6, 10)
+LEVEL_RANGE = [-12, 12, 2]      # the least, the most, one click; dB
+LEVEL_SAVE_S = 1.0              # config.txt is written when the knob has been still this long, not at every click
 LEVEL_KEYS = tuple([t[1] for t in MENU_LEVELS])
 LEVEL_WORDS = tuple([str(db) for db in range(-12, 13)])
 LEVEL_BY_ID = dict([(t[0], t) for t in MENU_LEVELS])
@@ -364,14 +371,14 @@ LEVEL_BY_ID = dict([(t[0], t) for t in MENU_LEVELS])
 
 def next_level(db):
     """The step after db; a value of one's own in config.txt goes to the next louder step."""
-    up = [v for v, _ in LEVEL_STEPS if v > db]
-    return up[0] if up else LEVEL_STEPS[0][0]
+    up = [v for v in LEVEL_STEPS if v > db]
+    return up[0] if up else LEVEL_STEPS[0]
 
 
 def menu_level_label(menu_id, db):
-    """'Directions volume: Loud' for a volume's item id, or None."""
+    """'Directions volume: +6 dB' for a volume's item id, or None. 0 = as the iPhone sends it: Normal."""
     t = LEVEL_BY_ID.get(menu_id)
-    return None if t is None else '%s: %s' % (t[2], dict(LEVEL_STEPS).get(db, '%+d dB' % db))
+    return None if t is None else '%s: %s' % (t[2], '%+d dB' % db if db else 'Normal')
 
 # Switches that a running CarPlay session takes up only in part (owner, 2026-12-23: say so when one is changed):
 # (key, new value) -> what is missing until the iPhone connects again
@@ -440,7 +447,7 @@ def parse_config(text, cfg=None, notes=None):
             continue
         default, kind, lo, hi = CONFIG[k]
         if kind == 'int':
-            if not v.isdigit() or not (lo <= int(v) <= hi):
+            if not _INT_RE.match(v) or not (lo <= int(v) <= hi):
                 notes.append('config: %s=%r is invalid; %r kept' % (k, v, out[k]))
                 continue
             out[k] = int(v)

@@ -82,8 +82,8 @@ NAVI=0
 # CarPlay's: the car map's own voice has its own button, the talking head in the map's volume pop-up, and neither changes
 # the other.
 NAVI_VOICE=1
-# MENU > Directions volume, Siri and call volume: louder or quieter than the iPhone sends them, in dB (-12 to 12; the
-# menu's steps: -6 Low, 0 Normal, 6 Loud, 10 Loudest). The volume knob works as ever while one of them speaks.
+# MENU > Directions volume, Siri and call volume: louder or quieter than the iPhone sends them, in dB (-12 to 12;
+# 0 = Normal; one click of the knob there is 2). The volume knob works as ever while one of them speaks.
 NAVI_LEVEL=0
 SIRI_LEVEL=0
 # Siri on the steering wheel's voice button (MENU > Siri on voice button), only while CarPlay runs: hold the
