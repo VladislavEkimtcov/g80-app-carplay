@@ -135,4 +135,5 @@ packed as IEC 61937 at 48 kHz, from `hw:0,1` on source `0x61`, with or without t
 turns AAC 5.1 into AC-3 (`faad`, `ffenc_ac3`; name every channel's position in the caps, or the speakers are mixed up) for about 24 %
 of one Atom core, and that plays right too. So format 39 would need no new decoder; 65 would.
 
-Next: a probe that offers `[39, 23]`, then `[65, 23]`, and logs which format the phone picks. Built, not yet run with a phone.
+**What the iPhone picks** [M] (car, 2026-12-23, iOS 26.5, a 5.1 AAC file in the Files app): offered `[39, 23]` it sent AAC stereo (23), offered `[65, 23]`
+it sent APAC 5.1 (65). So a decoder is needed. The open work is in [TODO.md](../TODO.md).
