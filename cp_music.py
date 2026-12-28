@@ -146,37 +146,37 @@ def song_line(title, artist):
 
 
 class Scroller(object):
-    """Old-school MP3 player: up to 32 characters stand still; a longer line stands HOLD_S, then moves STEP
-    characters every EVERY_S, twice around, and rests on its start. step(now) -> the text to send, or None."""
-    WIDTH, HOLD_S, EVERY_S, STEP, PASSES, GAP = 32, 3.0, 1.0, 3, 2, u'   '
+    """A karaoke machine's line: up to 32 characters stand still; a longer one moves STEP characters every EVERY_S for as long
+    as the song is on, its end followed by its start (owner, 2026-12-28). step(now) -> the text to send, or None."""
+    WIDTH, EVERY_S, STEP, GAP = 32, 1.0, 3, u'   '
 
     def __init__(self):
         self.line = None
         self.next_at = None
-        self.pos = self.done = 0
+        self.pos = 0
 
     def set(self, line, now):
-        if line == self.line:
-            return
-        self.line, self.pos, self.done, self.next_at = line, 0, 0, now
+        if line != self.line:
+            self.line, self.pos, self.next_at = line, 0, now
 
     def clear(self):
         self.line = self.next_at = None
 
+    def again(self, now):
+        """The display lost it: a line that stands is sent once more, one that moves goes on by itself."""
+        if self.line is not None and self.next_at is None:
+            self.next_at = now
+
     def step(self, now):
         if self.next_at is None or now < self.next_at:
             return None
-        loop = self.line + self.GAP
-        out = (loop * (1 + self.WIDTH // len(loop) + 1))[self.pos:self.pos + self.WIDTH]
         if len(self.line) <= self.WIDTH:
             self.next_at = None
             return self.line
-        if self.pos == 0:
-            self.done += 1
-            self.next_at = None if self.done > self.PASSES else now + self.HOLD_S
-        else:
-            self.next_at = now + self.EVERY_S
-        self.pos = 0 if self.pos + self.STEP >= len(loop) else self.pos + self.STEP
+        loop = self.line + self.GAP
+        out = (loop + loop)[self.pos:self.pos + self.WIDTH]
+        self.pos = (self.pos + self.STEP) % len(loop)
+        self.next_at = now + self.EVERY_S
         return out
 
 
@@ -192,6 +192,142 @@ def state_frame(op=0x07, track=0, secs=None):
                     (7, secs % 3600 // 60), (6, secs // 3600), (9, 0x1FF), (4, 0xF)):
         v = (v << bits) | x
     return bytes(bytearray([(v >> (56 - 8 * i)) & 0xFF for i in range(8)]))
+
+
+class Cluster(object):
+    """The Jukebox source on the instrument cluster, for the app that has it: which input plays (0x114), the song's time
+    and its line. The cluster shows only the text of the input that 0x114 names, so the state goes out as soon as the
+    source is ours, also without a song (car, 2026-12-27: text alone, and the cluster stayed on the old input).
+
+    Another state on the bus is the car's (its radio goes on underneath and writes now and then): ours again after
+    REDO_S. Not while the phone app shows a call. put(line): to cp_snd.py. can: CanSocket-like, or what makes one.
+    The owner calls tick() about 10 times a second, also when the source is not ours: it keeps the car's last state."""
+    OPS = (0x07, 0x0F)                   # Jukebox music, video: another app of ours, never the car's own
+    CALL = (0x71, 0x72, 0x74)            # AppBtPhone's table; 0x73 = the call is over (car, 2026-12-23 and -25)
+    ENDED = 0x73
+    REDO_S, GAP_S, CALL_MAX_S, OPEN_S = 0.5, 0.95, 60.0, 10.0
+
+    def __init__(self, put, can=None, log=None):
+        self.put, self.log = put, log or (lambda s: None)
+        self.can, self.make = (can, None) if can is None or hasattr(can, 'send') else (None, can)
+        self.tried_at = -1e9
+        self.scroll = Scroller()
+        self.on = self.text_on = False
+        self.car = None                  # the car's last state
+        self.call_at = None
+        self.sent, self.sent_at = None, -1e9
+        self.redo_at = None
+        self.texts = self.states = 0
+        self.told = None
+
+    def show(self, line, now):
+        """Our source is on. line: the song, or None while it is not known."""
+        if not self.on:
+            self.on, self.sent, self.sent_at, self.redo_at = True, None, -1e9, None
+            self.scroll.again(now)
+        if line:
+            self.scroll.set(line, now)
+
+    def again(self, now):
+        """The cluster may have forgotten us (the car was off)."""
+        self.sent = None
+        self.scroll.again(now)
+
+    def off(self, replay=True):
+        """Not ours any more. replay: the car's last state goes back; cp_snd.py asks the car's app for a fresh one, too."""
+        self.scroll.clear()
+        if self.text_on:
+            self.text_on = False
+            self.put('text %s' % cp_tp.hexs(cp_snd.TP_CLEAR))
+        if self.on and self.sent is not None and replay and self.car is not None and self.call_at is None:
+            self._send(self.car)
+        self.on, self.sent, self.redo_at = False, None, None
+
+    def close(self):
+        can, self.can, self.make = self.can, None, None
+        if can is not None:
+            try:
+                can.close()
+            except Exception:
+                pass
+
+    def _say(self, s):
+        if s != self.told:
+            self.told = s
+            self.log(s)
+
+    def _send(self, data):
+        try:
+            return self.can is not None and self.can.send(CLUSTER_ID, data)
+        except Exception as e:
+            self._say('cluster: not sent: %r' % (e,))
+            return False
+
+    def _open(self, now):
+        if self.can is None and self.make is not None and not 0 <= now - self.tried_at < self.OPEN_S:
+            self.tried_at = now
+            try:
+                self.can = self.make()
+            except Exception as e:
+                self._say('cluster: no can0 (%r): the text goes out without the state' % (e,))
+
+    def _rx(self, now):
+        for _ in range(20):
+            try:
+                f = self.can.recv() if self.can is not None else None
+            except Exception:
+                f = None
+            if f is None:
+                return
+            if f[0] != CLUSTER_ID or len(f[1]) != 8:
+                continue
+            d = bytes(f[1])
+            op = bytearray(d)[0] & 0x7F
+            if op in self.OPS:
+                continue
+            if op in self.CALL:
+                if self.call_at is None:
+                    self.log('cluster: a call')
+                self.call_at = now
+                continue
+            self.call_at = None
+            if op != self.ENDED and d != self.car:
+                self.car = d
+                self.log('factory cluster state %s' % cp_tp.hexs(d))
+            if self.on and self.redo_at is None:
+                self.redo_at = max(now + self.REDO_S, self.sent_at + 1.0)
+
+    def tick(self, now, track=0, secs=None, quiet=False):
+        """quiet: the car talks, or the song is paused: no new time or text, but a lost state is still put right."""
+        self._open(now)
+        self._rx(now)
+        if not self.on:
+            return
+        if self.call_at is not None:
+            if quiet or now - self.call_at < self.CALL_MAX_S:
+                return
+            self.call_at = None          # we play, so it is over, and its end was missed
+            self.redo_at = now
+        if self.redo_at is not None:
+            if now < self.redo_at:
+                return
+            self.redo_at = None
+            self.again(now)
+        if self.can is not None and now - self.sent_at >= self.GAP_S:
+            f = state_frame(track=track, secs=secs)
+            if self.sent is None or (f != self.sent and not quiet):
+                self.sent_at = now
+                if self._send(f):
+                    if self.sent is None and not self.states:
+                        self.log('cluster: Jukebox')
+                    self.sent = f
+                    self.states += 1
+        if quiet:
+            return
+        t = self.scroll.step(now)
+        if t is not None and self.put('text %s' % cp_tp.hexs(cp_snd.tp_line(t))):
+            self.text_on = True
+            self.texts += 1
 
 
 # ------------------------------------------------------------------ the factory's MICOM log
@@ -371,7 +507,7 @@ def snd_command(python=None, script=None, address=None):
 # ------------------------------------------------------------------ the relay
 class Relay(object):
     """snd / audio: LineProc-like (start, put, close, alive). source: SourceLog-like. pause: callable, presses
-    Pause on the phone. can: CanSocket-like or None. The owner calls tick() about 10 times a second."""
+    Pause on the phone. can: for the Cluster. The owner calls tick() about 10 times a second."""
     CLAIM_S = 0.3                        # after the switch was made, before the first sound
     CLAIM_MAX_S = 5.0                    # no word that it was made: given up
     SEEN_S = 2.0                         # our own source must be in the car's log by then
@@ -391,7 +527,7 @@ class Relay(object):
 
     def __init__(self, snd, audio, source, pause=None, can=None, log=None, clock=time.time,
                  hold_s=15.0, on=True, navi=False, voice=True, level=0):
-        self.snd, self.audio, self.source, self.can = snd, audio, source, can
+        self.snd, self.audio, self.source = snd, audio, source
         self.pause = pause or (lambda: None)
         self.log_out = log or (lambda s: None)
         self.clock = clock
@@ -435,19 +571,14 @@ class Relay(object):
         self.player = False
         self.ports = {}
         self.np = NowPlaying()
-        self.scroll = Scroller()
+        self.cluster = Cluster(lambda s: self.snd.put(s), can, self.log)
         self.line_at = None              # when the song's new line may go out
-        self.text_on = False
-        self.factory_114 = None          # the last cluster state another sender put on the bus
-        self.our_114_at = None
-        self.redo_114_at = None
         self.stats = {}
         self.stopped = False
         self.siri = False                # Siri is open: the phone has closed its music for it, and will be back
         self.siri_at = -1e9
-        self.count = {'claims': 0, 'yields': 0, 'texts': 0, 'errors': 0, 'says': 0}
+        self.count = {'claims': 0, 'yields': 0, 'errors': 0, 'says': 0}
         self.note = None                 # shown instead of the song (who is calling)
-        self.sent_114 = None
 
     def log(self, s):
         self.events.append('%8.2f %s' % (self.clock() - self.t0, s))
@@ -872,11 +1003,14 @@ class Relay(object):
     def _yield(self, now, src, mute):
         """The driver chose a source: it already plays; stop, forget ours, pause the phone."""
         self.log('the driver chose source 0x%02x: let go' % src)
+        over_us = self.base is not None and self.base[0] == src      # its app thinks it was on all along: it draws nothing
         self.base = (src, mute)
         self.go('idle')
         self.snd.put('away')
         self.audio.put('play 0')
         self._text_off(replay=False)
+        if over_us:
+            self.snd.put('paint 0x%02x' % src)
         self.want = self.interrupted = False
         self.reassert_at = self.chose_at = None
         self.count['yields'] += 1
@@ -957,66 +1091,11 @@ class Relay(object):
 
     # -- the cluster
     def _text_on(self):
-        line = _clean(self.note) if self.note else self.np.line()
-        if line:
-            self.scroll.set(line, self.clock())
-            self._state_frame()
+        self.cluster.show(_clean(self.note) if self.note else self.np.line(), self.clock())
 
     def _text_off(self, replay=True):
-        self.scroll.clear()
-        self.line_at = self.redo_114_at = None
-        if self.text_on:
-            self.text_on = False
-            self.snd.put('text %s' % cp_tp.hexs(cp_snd.TP_CLEAR))
-        if self.our_114_at is not None:
-            self.our_114_at = None
-            if replay and self.factory_114:
-                self._can_send(self.factory_114)
-
-    def _can_send(self, data):
-        try:
-            return self.can.send(CLUSTER_ID, data)
-        except Exception as e:
-            self.log('can: %r' % (e,))
-            self.can = None
-            return False
-
-    def _state_frame(self):
-        """The cluster's "Jukebox" state goes out only when the factory's own frame is known to go back to."""
-        if self.can is None or self.our_114_at is not None:
-            return
-        if self.factory_114 is None:
-            self.log('no factory cluster state seen yet: the text goes out without the state')
-            return
-        self._send_114(self.clock())
-
-    def _send_114(self, now):
-        f = state_frame(track=self.np.track, secs=self.np.position(now))
-        if self._can_send(f):
-            self.our_114_at, self.sent_114 = now, f
-
-    def _progress(self, now):
-        """The song's time and track number, once a second while they change (as the factory's player does)."""
-        if self.our_114_at is None or self.can is None or now - self.our_114_at < 0.95:
-            return
-        if state_frame(track=self.np.track, secs=self.np.position(now)) != self.sent_114:
-            self._send_114(now)
-
-    def _can_rx(self, now):
-        for _ in range(20):
-            f = self.can.recv() if self.can is not None else None
-            if f is None:
-                break
-            if f[0] == CLUSTER_ID and len(f[1]) == 8:
-                if bytes(f[1]) != self.factory_114:
-                    self.factory_114 = bytes(f[1])
-                    self.log('factory cluster state %s' % cp_tp.hexs(f[1]))
-                if self.our_114_at is not None and self.redo_114_at is None:
-                    self.redo_114_at = max(now + 0.5, self.our_114_at + 1.0)
-        if self.redo_114_at is not None and now >= self.redo_114_at:
-            self.redo_114_at = None
-            if self.our_114_at is not None:
-                self._send_114(now)
+        self.line_at = None
+        self.cluster.off(replay)
 
     # -- time
     def tick(self):
@@ -1025,7 +1104,6 @@ class Relay(object):
             if self.stopped:
                 return
             now = self.clock()
-            self._can_rx(now)
             active = self.on or self.navi or self.state != 'idle'
             self.say_sent = [x for x in self.say_sent if now - x[1] < 5.0]
             if active and not self.watching:
@@ -1082,6 +1160,7 @@ class Relay(object):
                     self._release()
                 else:
                     self._song(now)
+            self.cluster.tick(now, self.np.track, self.np.position(now), quiet=bool(self.mix_open))
         finally:
             self.lock.release()
 
@@ -1089,17 +1168,11 @@ class Relay(object):
         if self.line_at is not None and now >= self.line_at:
             self.line_at = None
             self._text_on()
-        if self.mix_open:
-            return                               # the car talks (VR, call): the text waits
-        self._progress(now)
-        t = self.scroll.step(now)
-        if t is not None and self.snd.put('text %s' % cp_tp.hexs(cp_snd.tp_line(t))):
-            self.text_on = True
-            self.count['texts'] += 1
 
     def summary(self):
         return 'music: claims %(claims)d yields %(yields)d texts %(texts)d directions %(says)d ' \
-            'errors %(errors)d' % self.count + \
+            'errors %(errors)d' % dict(self.count, texts=self.cluster.texts) + \
+            ' cluster %d' % self.cluster.states + \
             ' now-playing %d' % self.np.updates
 
     def stop(self, dump=None):
@@ -1117,11 +1190,7 @@ class Relay(object):
             self.lock.release()
         self.audio.close(3.0)
         self.snd.close(5.0)
-        if self.can is not None:
-            try:
-                self.can.close()
-            except Exception:
-                pass
+        self.cluster.close()
         if dump:
             dump_events(dump, self.events)       # no song names in it
 

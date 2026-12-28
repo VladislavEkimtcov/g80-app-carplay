@@ -1156,7 +1156,7 @@ def test_lint():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     on_car = [os.path.join(root, f) for f in ('cp_proto.py', 'cp_app.py', 'cp_engine.py', 'cp_view.py',
-                                              'cp_hud.py', 'cp_tp.py', 'cp_service.py')]
+                                              'cp_hud.py', 'cp_can.py', 'cp_tp.py', 'cp_service.py')]
     on_car += [os.path.join(here, f) for f in ('x15_live.py', 'x15_view.py', 'x8_receiver.py', 'x6_carplay.py',
                                               'roleswitch.py', 'bplist.py', 'cp_crypto.py', 'dcard.py',
                                               'g80usb.py', 'iap2auth.py', 'mdns.py', 'osd.py', 'ucs.py', 'xraise.py')]

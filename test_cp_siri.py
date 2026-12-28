@@ -61,7 +61,7 @@ def t_gate():
     g.offer('mix 1'); g.take()
     check(g.ending() == [('mix', 0)] and g.ending() == [], 'the end closes it, once')
     g.offer('base 0x10 0'); g.offer('main 1'); g.take(); g.offer('mix 1'); g.take()
-    check(g.ending() == [('mix', 0), ('main', 0x10, 0)], 'the channel first, then the source')
+    check(g.ending() == [('mix', 0), ('main', 0x10, 0), ('paint', 5)], 'the channel first, then the source, then its app draws it')
     for bad in ('mix', 'mix 2', 'mix 8 1', 'mix 0x01 1'):
         check((g.offer(bad) or '').startswith('refused'), 'refused: %s' % bad)
     n = 0

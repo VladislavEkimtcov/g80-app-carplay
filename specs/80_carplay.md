@@ -454,9 +454,8 @@ iPhone ── type 100 media / 101 voice, RTP over UDP ──► lib/cpaudio ─
 * **Directions alone** (radio playing) never take the source; §11.6 plays them. Siri and calls are §12.
 * **A ringtone** (`audioType alert`) is played as music is; the car's own source is back 3 s after it, not after 15.
 * **The song:** `Title · Artist` as the factory Jukebox sends it (`04 E2 <len> <UTF-16LE>`). Up to 32
-  characters stand still; longer lines stand 3 s, then move 3 characters a second, twice around, and rest on the
-  start. Not while the car talks. Cleared with `04 E2 02 00 00`. The cluster's Jukebox state (`0x114`, `07 FF FF FF FF
-  FF E0 0F`) is sent only when the factory's own frame was seen on can0, so that it can be put back.
+  characters stand still; longer lines move 3 characters a second for as long as the
+  song is on, the end running into the start, as on a karaoke machine (owner, 2026-12-28). Not while the car talks. Cleared with `04 E2 02 00 00`. With it goes the cluster's Jukebox state, §11.8.
 * **Time and track** (same frame, built as `SendClusterData_Progress` does): operation `7B`, area 7, preset `1F`, track number
   or `FFFF`, seconds, minutes, hours, frequency `1FF`, disc `F`; once a second while it changes. The phone tells the time at a
   change only; in between it is counted. A song without an artist shows its album (a podcast's show), one without a title
@@ -549,6 +548,25 @@ Siri  ─► SndGate ─► cp_snd.py         in the receiver, root             
 
 Tests: `test_cp_share.py` (the real relay, Siri and `cp_snd.py`'s gate against a scripted launcher; the service's side);
 `share_emulator_e2e.sh` (the real launcher, service, Surround, UISM and MICOM manager).
+
+### 11.8 The input on the cluster (`cp_music.Cluster`, also in Surround; 1.11.0, 2026-12-28)
+
+The cluster draws the input that `0x114` names, and only that input's text. Up to 1.10.0 the Jukebox state went out only when
+a frame of the car's had been heard in the same session, "to have something to put back". The car sends one only when something
+changes, so in a drive of 35 minutes with music (2026-12-26) it never went out: 204 texts, and the cluster stayed on the old input.
+Surround sent the text alone, always.
+
+* **As soon as the source is ours:** `07 FF FF FF FF FF E0 0F`, with the time and track when they are known, also without a song. Then the text.
+* **Another state on the bus** is the car's: its radio goes on underneath and writes at a preset or a lost signal. It is kept, and
+  0.5 s later the state and the line are ours again. States `07` and `0F` come from another app of ours: ignored.
+* **A call** (`71`, `72`, `74`, from the phone app): nothing of ours until `73`, its end. If that was missed: after 60 s, if we play.
+* **Giving it back:** the car's last state, if one was heard; then `cp_snd.py` asks the app of the car's source to draw itself:
+  `EVT_UPDATE_CLUSTER` (6025) to the radio (`10`, `11`, `12`), SiriusXM (`B0`) or the media player (`31`, `41`, `70`), the event UISM sends
+  after a call. So also after a crash. With source `00`, nothing, no app draws; UISM asks none then either.
+* **The driver chooses the source that lay under ours** ("SiriusXM" over SiriusXM): its app was never off and draws nothing by
+  itself, so it is asked (`paint SRC`). Any other source draws itself.
+
+Tests: `t_cluster`, `t_paint`; `cluster_emulator_e2e.sh` (the real radio app, UISM, MICOM manager and can0; 2026-12-28, all passed: FM draws itself again when it is asked, also when only `cp_snd.py` is left).
 
 1.5.0: the unit's ALSA library writes 24 KB of debug lines a second to `aplay`'s stderr, which went into a file in
 `/tmp` (20 MB of RAM): full after about 14 minutes. `lib/cperr.h` now passes on only the real messages, 40 at most.

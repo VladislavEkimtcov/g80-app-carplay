@@ -130,13 +130,13 @@ def t_scroll():
             out.append((t, x))
         t += 0.1
     check(all([len(x) == 32 for _, x in out]), 'every window is 32 wide')
-    check(out[0][1] == line[:32] and out[1][1] == line[3:35] and abs(out[1][0] - 3.0) < 0.2, 'stands 3 s, then 3 on')
     gaps = [b[0] - a[0] for a, b in zip(out, out[1:])]
-    check(min(gaps) > 0.95, 'at most one a second')
-    check([x for _, x in out].count(line[:32]) == 3 and out[-1][1] == line[:32], 'twice around, rests on the start')
+    check(0.95 < min(gaps) and max(gaps) < 1.15, 'one a second, and it never stops: %.2f to %.2f' % (min(gaps), max(gaps)))
+    ring = (line + s.GAP) * 3
+    check([x for _, x in out[:40]] == [ring[k * 3 % (len(line) + 3):][:32] for k in range(40)], '3 on each time, the end runs into the start')
     n = len(out)
     s.set(line, 300.0)
-    check(s.step(300.0) is None and n == len(out), 'the same song does not start over')
+    check(s.step(300.0) == ring[n * 3 % (len(line) + 3):][:32], 'the same song does not start over')
 
 
 def t_gate():
@@ -151,10 +151,10 @@ def t_gate():
     g.offer('main 0')
     check(g.take() is None and g.wait() > 0, 'calls keep a gap')
     c.t += 1
-    check(g.take() == ('main', 0x10, 0) and g.ending() == [], 'given back once')
+    check(g.take() == ('main', 0x10, 0) and g.ending() == [('paint', 5)] and g.ending() == [], 'given back once')
     g.offer('main 1'); c.t += 1; g.take()
     g.offer('text ' + cp_tp.hexs(S.tp_line(u'Song'))); g.take()
-    check(g.ending() == [('text', S.TP_CLEAR), ('main', 0x10, 0)] and g.ending() == [], 'the end puts both back')
+    check(g.ending() == [('text', S.TP_CLEAR), ('main', 0x10, 0), ('paint', 5)] and g.ending() == [], 'the end puts both back')
     g.offer('main 1'); c.t += 1; g.take(); g.offer('away')
     check(g.ending() == [], 'after the driver chose, nothing is put back')
     g = S.Gate(c)
@@ -719,7 +719,7 @@ def t_relay_text():
     g.r.on_iap2(0x5001, update(None, u'Someone Else'))
     g.run(6, heard=0)
     texts = [x for x in g.snd.take() if x.startswith('text')]
-    check(3 <= len(texts) <= 5 and texts[0] == 'text ' + cp_tp.hexs(S.tp_line(u'A much longer song title than fi')),
+    check(5 <= len(texts) <= 7 and texts[0] == 'text ' + cp_tp.hexs(S.tp_line(u'A much longer song title than fi')),
           'a long one scrolls, both parts changed at once (%d)' % len(texts))
     g.car.ev = [('mix', 1, 1)]
     g.run(5, heard=0)
@@ -732,10 +732,13 @@ def t_relay_text():
     o = g.snd.take()
     check(o == ['text ' + cp_tp.hexs(S.TP_CLEAR), 'main 0'] and can.sent[-1] == (0x114, FM114),
           'cleared, and the radio\'s state is back: %r' % (o,))
-    g = Rig(can=Can())
-    g.r.on_iap2(0x5001, update(u'Song', u'Band', 1))
+    can = Can()
+    g = Rig(can=can)
     g.play()
-    check(g.r.can.sent == [], 'no state frame when there is none to go back to')
+    check(can.sent == [(0x114, M.state_frame())], 'the state goes out though the car\'s was never seen, and before a song is known')
+    g.r.set(False)
+    g.run(1)
+    check(len(can.sent) == 1 and 'main 0' in g.snd.take(), 'nothing of the car\'s to put back: cp_snd asks its app')
     check(M.state_frame() == b'\x07\xff\xff\xff\xff\xff\xe0\x0f', 'the state-only frame')
     can = Can()
     g = Rig(can=can)
@@ -751,6 +754,103 @@ def t_relay_text():
     g.r.on_iap2(0x5001, update(status=1)); g.car.ev = [('mix', 1, 1)]; g.run(0.2, heard=0); del can.sent[:]
     g.run(3, heard=0)
     check(can.sent == [], 'nor while the car talks')
+
+
+def t_cluster():
+    """What a drive with Surround and calls does to the cluster (states as on the car, 2026-12-23 and -25)."""
+    def st(op):
+        return (0x114, bytes(bytearray([op] + [0xFF] * 7)))
+    XM, OUR = (0x114, b'\xb1\xe0' + b'\xff' * 6), (0x114, M.state_frame())
+    c, can, put, log = Clock(), Can(), [], []
+    k = M.Cluster(lambda s: put.append(s) or True, lambda: can, log.append)
+
+    def run(secs, **kw):
+        end = c.t + secs
+        while c.t < end:
+            k.tick(c.t, **kw)
+            c.t += 0.1
+    can.inbox = [XM, st(0x72)]
+    run(1)
+    check(can.sent == [] and k.car == XM[1], 'not ours: only heard, and a call is not the car\'s source')
+    can.inbox = [st(0x73)]
+    run(1)
+    check(k.car == XM[1], 'nor is its end')
+    k.show(u'Song', c.t)
+    run(1)
+    check(can.sent == [OUR] and len(put) == 1, 'ours: the state and the line')
+    can.inbox = [(0x114, M.state_frame(secs=7))]
+    run(3)
+    check(len(can.sent) == 1 and k.car == XM[1], 'another app of ours is not the car')
+    can.inbox = [XM]
+    run(0.3)
+    check(len(can.sent) == 1, 'the radio wrote: not at once')
+    run(1.5)
+    check(can.sent == [OUR] * 2 and len(put) == 2, 'then the state and the line again')
+    can.inbox = [st(0x74)]
+    run(2, quiet=True)
+    can.inbox = [XM, st(0x72)]
+    run(100, quiet=True)
+    check(len(can.sent) == 2 and len(put) == 2, 'a call stays on the cluster, however long')
+    can.inbox = [st(0x73)]
+    run(2, quiet=True)
+    check(can.sent[2:] == [OUR] and len(put) == 2, 'its end: the state is ours again, the line when the car is quiet')
+    run(1)
+    check(len(put) == 3, 'now')
+    can.inbox = [st(0x71)]
+    run(50)
+    check(len(can.sent) == 3, 'a call without an end')
+    run(12)
+    check(len(can.sent) == 4, 'we play, so it is over')
+    k.show(u'x' * 40, c.t)
+    del put[:]
+    for _ in range(20):
+        can.inbox = [XM]                         # an iPod underneath writes its time every second
+        run(1)
+    check(len(set(put)) > 5, 'a long line still moves (%d)' % len(set(put)))
+    k.off()
+    check(can.sent[-1] == XM and put[-1] == 'text ' + cp_tp.hexs(S.TP_CLEAR), 'given back')
+    n = len(can.sent)
+    run(5)
+    check(len(can.sent) == n, 'and left alone')
+
+    class Broken(Can):
+        def send(self, i, d):
+            raise OSError(105, 'no buffer space')
+    del put[:], log[:]
+    k = M.Cluster(lambda s: put.append(s) or True, Broken(), log.append)
+    k.show(u'Song', c.t)
+    run(5)
+    check(len(put) == 1 and len(log) == 1, 'a bus that takes nothing: the line goes out, one word in the log %r' % (log,))
+    made = []
+    k = M.Cluster(lambda s: True, lambda: made.append(1) or can.nothing, log.append)
+    run(25)
+    check(len(made) == 3, 'no can0 yet: tried again every 10 s')
+
+
+def t_paint():
+    """Who draws the car's source again after ours."""
+    c = Clock()
+    for src, app in ((0x10, 5), (0xB0, 23), (0x41, 28), (0x70, 28), (0x00, None)):
+        g = S.Gate(c)
+        check(g.offer('base 0x%02x 0' % src) is None and g.offer('main 1') is None and g.take()[0] == 'main', 'taken')
+        g.offer('text ' + cp_tp.hexs(S.tp_line(u'Song')))
+        check(g.take()[0] == 'text', 'a line')
+        c.t += 0.2
+        check(g.offer('paint 0xb0').startswith('refused'), 'not while ours is on')
+        g.offer('text ' + cp_tp.hexs(S.TP_CLEAR)); g.offer('main 0')
+        check([g.take(), g.take()] == [('text', S.TP_CLEAR), ('main', src, 0)], 'the line goes at once, then the source')
+        c.t += 1.0
+        ops = [g.take(), g.take(), g.take()]
+        check([o for o in ops if o and o[0] == 'paint'] == (app and [('paint', app)] or []), '0x%02x: %r' % (src, ops))
+        c.t += 1.0
+    g = S.Gate(c)
+    g.offer('base 0xb0 0'); g.offer('main 1'); g.take(); c.t += 1
+    g.offer('main 0'); g.take(); c.t += 0.2
+    g.offer('main 1'); g.take(); c.t += 2
+    check(g.take() is None, 'taken again at once: nobody draws')
+    check([o[0] for o in g.ending()] == ['main', 'paint'], 'also after a crash')
+    check(g.offer('paint 0x61').startswith('refused') and g.offer('paint x').startswith('refused') and
+          g.offer('paint 0xb0') is None, 'only the car\'s own')
 
 
 # ------------------------------------------------------------------ cp_snd.py as a process
@@ -779,7 +879,7 @@ def t_serve():
     finally:
         os.setsid = setsid
         os.close(r)
-    check(('main', 0x61, 0) in calls and calls[-2:] == [('text', S.TP_CLEAR), ('main', 0x10, 0)],
+    check(('main', 0x61, 0) in calls and calls[-3:] == [('text', S.TP_CLEAR), ('main', 0x10, 0), ('paint', 5)],
           'lines sent together all count; its input closed: text cleared, source back: %r' % calls)
     check('last 0x10' in lines and 'refused bad' in lines, 'answers')
 
@@ -1053,7 +1153,7 @@ def main():
     tmp = tempfile.mkdtemp(prefix='cp_music_')
     try:
         for f in (t_now_playing, t_frame, t_line, t_scroll, t_gate, t_relay_basic, t_relay_silent, t_say, t_voice, t_level, t_chosen_by_voice, t_tile, t_relay_driver, t_relay_vr,
-                  t_relay_blocked, t_relay_share, t_relay_off, t_relay_text, t_serve):
+                  t_relay_blocked, t_relay_share, t_relay_off, t_relay_text, t_cluster, t_paint, t_serve):
             f()
         t_log(tmp)
         if '--pure' not in sys.argv:

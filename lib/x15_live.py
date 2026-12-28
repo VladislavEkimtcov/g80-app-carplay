@@ -1314,13 +1314,11 @@ def music_relay(rx=None):
         p = os.path.dirname(HERE)
         if os.path.isdir(p) and p not in sys.path:
             sys.path.append(p)
-        import cp_hud
+        import cp_can
         import cp_music
-        can = None
-        try:
-            can = cp_hud.CanSocket(common.env_str('HUD_IFACE', 'can0'), [cp_music.CLUSTER_ID])
-        except Exception as e:
-            A.log('music: no can0 (%r): the cluster gets the text without the state' % (e,))
+
+        def can():
+            return cp_can.CanSocket(common.env_str('HUD_IFACE', 'can0'), [cp_music.CLUSTER_ID])
         MUSIC = cp_music.make(common.env_str('CPAUDIO', '-'), common.env_str('MUSIC_DEV', 'hw:0,1'),
                               pause=lambda: rx and rx.music_pause(), can=can, log=A.log,
                               hold_s=common.env_float('MUSIC_HOLD', 15.0, 2, 600),

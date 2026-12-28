@@ -10,6 +10,8 @@ meego (as cp_tp.py does for the HUD street):
         main 0           give the source back
         away             the driver chose another source: nothing to give back any more
         text HEX         one Jukebox line for the cluster (04 E2 <len> <UTF-16LE>); the newest wins
+        paint SRC        ask the car's app of that source to draw it on the cluster again (EVT_UPDATE_CLUSTER, as UISM does
+                         after a call). Done by itself after every "main 0" and at the end, also after a crash
         query            ask MICOM for the current source (0x0212)
         mix 1|0          the car's voice channel (0x0112 01, the one its own voice recognition uses) for Siri and
                          calls: microphone on, the music down. "mix 1" again at least every 15 s keeps it open
@@ -37,6 +39,7 @@ Head unit Python 2.6; Python 3 for the tests.
 import os
 import select
 import signal
+import struct
 import sys
 import time
 
@@ -67,6 +70,9 @@ BACK_S = 0.5
 CHANNEL = {'mix': VOICE_CH, 'say': SAY_CH}
 MIX_KEEP_S = 15.0                        # a receiver that hangs must not keep the car's music down
 MIX_PER_MIN = 30
+EV_CLUSTER = 6025                        # EVT_UPDATE_CLUSTER: the radio, XM and the player send their 0x114 and text again
+PAINTER = {0x10: 5, 0x11: 5, 0x12: 5, 0xB0: 23, 0x31: 28, 0x41: 28, 0x70: 28}      # source -> APP_RADIO, XM_AUDIO, AVP
+PAINT_S = 0.3                            # after the source is back
 
 
 def tp_line(text):
@@ -97,7 +103,7 @@ class _Mix(object):
 
 class Gate(object):
     """What may be sent now. offer(line) -> None or 'refused <why>'; take() -> ('mix', 0|1) | ('say', 0|1) |
-    ('main', src, mute) | ('text', payload) | ('query',) | ('back',) | None."""
+    ('main', src, mute) | ('text', payload) | ('paint', app) | ('query',) | ('back',) | None."""
 
     def __init__(self, clock=time.time):
         self.clock = clock
@@ -112,6 +118,7 @@ class Gate(object):
         self.now = self.after = None     # what the car plays; what it is to play when this process ends (src, mute)
         self.resend = None               # the waiting repeat of it
         self.back_at = None
+        self.paint, self.paint_at = None, 0.0        # the app that is to draw its source again
         self.mixed = [('mix', _Mix()), ('say', _Mix())]
 
     def offer(self, line):
@@ -200,6 +207,15 @@ class Gate(object):
                 return 'refused text: not a Jukebox line'
             self.text = b
             return None
+        if c == 'paint' and len(p) == 2:
+            try:
+                app = PAINTER.get(int(p[1], 0))
+            except ValueError:
+                app = None
+            if app is None or self.taken:
+                return 'refused paint: %s' % ('our source is on' if app else 'no app of the car draws that source')
+            self.paint, self.paint_at = app, self.clock() + PAINT_S
+            return None
         if c == 'query' and len(p) == 1:
             self.query = True
             return None
@@ -219,8 +235,10 @@ class Gate(object):
             w.append(max(0.0, self.last_main + MAIN_GAP - now))
         if self.back_at is not None:
             w.append(max(0.0, self.back_at - now))
+        if self.paint is not None:
+            w.append(max(0.0, self.paint_at - now))
         if self.text is not None:
-            w.append(max(0.0, self.last_text + TEXT_GAP - now))
+            w.append(0.0 if self.text == TP_CLEAR else max(0.0, self.last_text + TEXT_GAP - now))
         return min(w) if w else None
 
     def take(self):
@@ -235,6 +253,8 @@ class Gate(object):
                 if v == 0 and CHANNEL[c] not in MICOM_BACK:
                     self.resend = self.now
                 return (c, v)
+        if self.text == TP_CLEAR:            # at once, before the source: the next app's line must not be wiped by it
+            return self._text(now)
         if self.main is not None and now >= self.last_main + MAIN_GAP:
             m, self.main = self.main, None
             self.resend = None               # this one is newer
@@ -242,6 +262,7 @@ class Gate(object):
             self.mains.append(now)
             self.taken = m[0] == OURS
             self.back_at = None if self.taken else now + BACK_S
+            self.paint, self.paint_at = None if self.taken else PAINTER.get(m[0]), now + PAINT_S
             return ('main', m[0], m[1])
         if self.resend is not None and now >= self.last_main + MAIN_GAP:
             m, self.resend = self.resend, None
@@ -251,15 +272,21 @@ class Gate(object):
         if self.back_at is not None and now >= self.back_at:
             self.back_at = None
             return ('back',)
+        if self.paint is not None and now >= self.paint_at:
+            app, self.paint = self.paint, None
+            return ('paint', app)
         if self.query:
             self.query = False
             return ('query',)
         if self.text is not None and now >= self.last_text + TEXT_GAP:
-            t, self.text = self.text, None
-            self.last_text = now
-            self.shown = t != TP_CLEAR
-            return ('text', t)
+            return self._text(now)
         return None
+
+    def _text(self, now):
+        t, self.text = self.text, None
+        self.last_text = now
+        self.shown = t != TP_CLEAR
+        return ('text', t)
 
     def ending(self):
         """What is left to send at the end: our channels first, the text, then the source (the sound is off)."""
@@ -268,10 +295,14 @@ class Gate(object):
             out.append(('text', TP_CLEAR))
         if self.taken and self.base is not None:
             out.append(('main', self.base[0], self.base[1]))
+            if self.base[0] in PAINTER:
+                out.append(('paint', PAINTER[self.base[0]]))
+        elif self.paint is not None:
+            out.append(('paint', self.paint))
         elif self.after is not None and (self.resend is not None or
                                          [c for c, m in self.mixed if m.open and CHANNEL[c] not in MICOM_BACK]):
             out.append(('main', self.after[0], self.after[1]))
-        self.main = self.text = self.resend = self.back_at = None
+        self.main = self.text = self.resend = self.back_at = self.paint = None
         for _c, m in self.mixed:
             m.open, m.next = False, None
         self.taken = self.shown = False
@@ -316,6 +347,13 @@ def dbus_caller():
         elif op[0] == 'text':
             bus.call_blocking(cp_tp.MICOM, cp_tp.MICOM_PATH, cp_tp.MICOM_IF, cp_tp.TP_METHOD, 'ay',
                               (dbus.ByteArray(op[1]),), timeout=1.5)
+        elif op[0] == 'paint':
+            data = struct.pack('<5i', op[1], EV_CLUSTER, 20, 0, 0)       # the header every event has; no data
+            ev = dbus.Struct((dbus.Int32(EV_CLUSTER), dbus.Int32(1), dbus.Int32(op[1]), dbus.Int32(5), dbus.ByteArray(data)),
+                             signature='iiiiay')                         # from UISM (1), command 5, both displays (5)
+            bus.call_async('com.lge.car.afw.app%d' % op[1], '/event', 'com.lge.car.afw.iface', 'ReceiveEvent',
+                           '(iiiiay)i', (ev, dbus.Int32(5)), None, None)
+            bus.flush()
         else:
             return last_source(audio.ProcessAudioControlMessage(dbus.UInt16(CMD_LAST),
                                                                  timeout=1.0 if op[0] == 'back' else 2.0))
@@ -343,6 +381,8 @@ def serve(fd=0, out=None, call=None):
                 say('ok %s %d' % (op[0], op[1]))
             elif op[0] == 'text':
                 say('ok text %d' % (len(op[1]) - 3))
+            elif op[0] == 'paint':
+                say('ok paint %d' % op[1])
             else:
                 say('%s %s' % ('back' if op[0] == 'back' else 'last', 'none' if r is None else '0x%02x' % r))
         except Exception:

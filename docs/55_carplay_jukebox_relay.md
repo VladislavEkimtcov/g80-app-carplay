@@ -67,6 +67,12 @@ In the emulator, with the real UISM and MICOM manager and a pretend phone sendin
 operation (7, `7B`), area (4, 7), preset (5, `1F`), track (16, `FFFF` = none), second (6), minute (7), hour (6), frequency (9,
 `1FF`), disc (4, `F`). The unit sends it once a second while a song plays.
 
+**The text alone is not shown** [M: owner, drives up to 2026-12-27; `music_last.txt`]: 204 texts on `0x4E2` without the state, and the
+cluster kept the old input. The state has to name the Jukebox first (spec §11.8).
+
+**Drawing the car's own source again** [S, M]: UISM's event 6025 `EVT_UPDATE_CLUSTER` (command 5, display 5) makes the app that gets it send
+its state and text. In the car logs UISM sends it to `XMAUDIO`, `AVP`, or with no source on to `APP_NONE`.
+
 **Only a car can show:** whether the iPhone opens a `media` stream, how the cluster shows the line and the time, how loud a
 direction is on `0x00`, and how much of the car map's voice slips out before it is closed.
 
