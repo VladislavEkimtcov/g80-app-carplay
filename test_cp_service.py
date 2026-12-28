@@ -366,6 +366,7 @@ def test_live(base):
     check('warm_action: camera error yields (fail safe)', CW.warm_action(None, False, False) == 'camera-yield')
     check('warm_action: release', CW.warm_action(False, True, False) == 'release')
     check('warm_action: stop wins', CW.warm_action(False, True, True) == 'stop')
+    check('orphaned: only when init is the parent', CW.orphaned(lambda: 1) and not CW.orphaned(lambda: 812))
     wd = tempfile.mkdtemp(dir=base)
     CW.write_warm_status(wd, 'stopped', reason='x')
     check('release_boot_warm: stopped -> none', CW.release_boot_warm(wd) == 'none')

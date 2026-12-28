@@ -4,8 +4,10 @@ CarPlay service from the card, Surround, UISM and MICOM manager. The relay, Siri
 are the real ones, the iPhone and the microphone stand-ins. Speech goes to ALSA's null device: the emulated card has one
 output, and Surround keeps it open. Guest root, Python 2.6.
 
-    share_e2e_guest.py [live | die | wheel]     live: music until Surround takes the sound; die: music, then killed;
-                                                wheel: SEEK and the voice button, with Surround playing"""
+    share_e2e_guest.py [live | die | wheel | wheel_off]     live: music until Surround takes the sound; die: music, then killed;
+                                                wheel: SEEK and the voice button, with Surround playing, the launcher's
+                                                "SEEK controls app music" (1.18.0) on; wheel_off: it is off, so our own cpkeys
+                                                must get the car's button device"""
 import os
 import sys
 import threading
@@ -156,6 +158,55 @@ def wheel():
     out('RESULT %d passed, %d failed' % tuple(G.RES))
 
 
+def wheel_off():
+    """Both of the launcher's settings off, as a new unit has them: "keys no off", and lib/cpkeys does it all, as in 1.10.0."""
+    b = G.Buttons()
+    time.sleep(4)
+    G.WANT = A.re.compile(r' KEY P\[F\d\]')
+    t = G.Tail()
+    w = World(siri=True)
+    check(until(lambda: w.s.taken, 30) and w.s.keys.mode == 'own' and has(w.log, 'no off: our own helper') == 1 and G.stand_ins() == 1,
+          'the launcher says no off, our own helper has the buttons: %r, %d stand-in' % (w.s.keys.mode, G.stand_ins()))
+    time.sleep(1.5)
+    t.new(0)
+    b.hold(1.6)
+    time.sleep(0.5)
+    got = t.new(0.5)
+    check(w.asked[:3] == [1, 2, 3] and got == [], 'the voice button held is Siri\'s: %r %r' % (w.asked, got))
+    time.sleep(7)
+    del w.asked[:]
+    t.new(0)
+    b.press(59)
+    got = t.new(3)
+    check(has(got, 'KEY P[F1]') == 1 and 2 not in w.asked, 'pressed: the car\'s own voice command: %r %r' % (got, w.asked))
+    b.press(82)                                      # HOME ends it
+    time.sleep(3)
+    check(until(lambda: not w.s.passing, 40), 'it is over')
+    w.who = 'driver'
+    w.music()
+    check(until(lambda: w.m.holds(), 10), 'the phone\'s music')
+    time.sleep(2)
+    w.pressed[:] = []
+    t.new(0)
+    b.press(A.SEEK_NEXT)
+    got = t.new(1)
+    check(w.pressed == [('next', True), ('next', False)] and got == [], 'SEEK is the phone\'s: %r %r' % (w.pressed, got))
+    w.quiet()
+    w.m.set(False)
+    time.sleep(3)
+    t.new(0)
+    b.press(A.SEEK_NEXT)
+    got = t.new(1)
+    check(has(got, 'KEY P[F6]') == 1 and len(w.pressed) == 2, 'not our music: the car\'s: %r' % got)
+    w.s.stop()
+    w.m.stop()
+    check(until(lambda: G.stand_ins() == 0, 3), 'the end gives the buttons back')
+    b.press(A.SEEK_NEXT)
+    got = t.new(1)
+    check(has(got, 'KEY P[F6]') == 1, 'and they work: %r' % got)
+    out('RESULT %d passed, %d failed' % tuple(G.RES))
+
+
 def live(die):
     w = World()
     w.who = 'driver'
@@ -180,5 +231,7 @@ if __name__ == '__main__':
         live(sys.argv[1] == 'die')
     elif sys.argv[1:2] == ['wheel']:
         wheel()
+    elif sys.argv[1:2] == ['wheel_off']:
+        wheel_off()
     else:
         sys.exit(main())

@@ -42,8 +42,17 @@ echo "== CarPlay is killed while its music plays"
 grep -q 'PLAYS True' "$t/die" || { bad "no music before it"; tail -20 "$t/die"; }
 gx "$SRC" | grep -q ' 61 ' && bad "the source is still CarPlay's" || ok "the car's own source is back"
 key ccp_push; sleep 4; gx "$SRC" | grep -q ' 61 ' && ok "and Surround gets the sound when asked" || bad "no music: $(gx "$SRC")"
-echo "== the wheel's buttons (launcher 1.13.0), Surround playing"
-"$emu" exec 'python /tmp/share/share_e2e_guest.py wheel' 100 | tr -d '\r' | tee "$t/wheel"
-grep -q 'RESULT .* 0 failed' "$t/wheel" || BAD=$((BAD + 1))
+"$emu" push "$G80_PLATFORM/tests/keys_e2e_guest.py" /tmp/keys_e2e_guest.py >/dev/null
+for x in on off; do     # the launcher's "SEEK controls app music" (1.18.0, off by default): it starts again for it, and Surround's service with it
+    echo "== the wheel's buttons, SEEK controls app music $x, Surround playing"
+    part=wheel; [ $x = off ] && part=wheel_off
+    gx "python /tmp/keys_e2e_guest.py set $x" 150 | grep -q "PASS the setting is $x" && ok "the setting is $x" || bad "the setting: $(gx "tail -5 $LL")"
+    for _ in $(seq 15); do sleep 2; gx "$SRC" | grep -q ' 61 ' && gx 'pgrep aplay' | grep -q . && break
+        gx "python -c \"import socket; s = socket.socket(socket.AF_UNIX); s.connect('/tmp/g80surround.sock'); s.sendall('resume\\n')\""; done
+    gx "$SRC" | grep -q ' 61 ' || bad "Surround does not play: $(gx "$SRC")"; sleep 2
+    "$emu" exec "python /tmp/share/share_e2e_guest.py $part" 150 | tr -d '\r' | tee "$t/$part"
+    grep -q 'RESULT .* 0 failed' "$t/$part" || BAD=$((BAD + 1))
+done
+n=$(gx 'pgrep -f lib/cp_warm.py | wc -l' | tr -dc 0-9); [ "${n:-9}" -le 1 ] && ok "the killed launchers left no video warmer of CarPlay's behind ($n runs)" || bad "$n video warmers run"
 gx "tail -n +$((n0 + 1)) $LL | grep -E 'audio:| keys: '"
 echo "RESULT $BAD failed"; [ $BAD = 0 ]

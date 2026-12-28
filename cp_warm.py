@@ -10,6 +10,7 @@ creates its popup window already reparented to the root at (0, 720), feeds the b
 MixVideoDecoderH264 ! MixVideoSink, switches to a silent idle decoder once the chip is warm, and keeps
 it parked there (FIFO held open O_RDWR, CPU ~0%) until either:
   * <warm-dir>/release appears (or SIGTERM): CarPlay is starting or WARM_AT_BOOT was turned off
+  * the service is gone (a crashed launcher takes it along): our parent is init
   * AppCamera becomes viewable (reverse gear): yield the video plane immediately (state=camera-yield)
 Nothing is written to the card or to stdout/stderr (/dev/null); status lives in <warm-dir>/status.
 Python 2.6 (head unit) and 3 (host tests).
@@ -177,6 +178,12 @@ def warm_action(camera, released, stopped):
     if camera is not False:
         return 'camera-yield'
     return 'keep'
+
+
+def orphaned(getppid=os.getppid):
+    """The service is gone without its goodbye: a launcher that crashes takes it along with SIGKILL, but not us. The next service
+    starts a warmer of its own, so this one would stay until the power goes, with a decoder and a window (emulator, 2026-12-28)."""
+    return getppid() == 1
 
 
 def _kill_proc(proc):
@@ -399,6 +406,8 @@ def run_warm(warm_dir, clip_path, pre_secs=4.0, pre_pics=5):
 
     def tick():
         now = time.time()
+        if orphaned():
+            st['quit'], st['reason'] = True, 'service-gone'
         released = os.path.exists(release_path(warm_dir))
         cam_val = False
         if now - st['cam_t'] >= CAMERA_EVERY:
