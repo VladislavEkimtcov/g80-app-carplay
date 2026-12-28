@@ -41,6 +41,7 @@ class World(A.World):
                         speech=self.m.speech, log=self.say, outdir=HERE, on=siri, sound=True, mic_status=None, clock_ioctl=0,
                         player=null, recorder='exec %s %s mic' % (sys.executable, os.path.join(HERE, 'siri_e2e_guest.py')),
                         extra=lambda: {'media': int(self.m.holds()), 'call': 0},
+                        press=self.share.press,      # our own cpkeys' SEEK, as x15_live.py passes rx.wheel
                         wheel=lambda own, up: H.Wheel(self.share, own, up))
         for x in (self.m, self.s):
             H.attach(self.share, x)
