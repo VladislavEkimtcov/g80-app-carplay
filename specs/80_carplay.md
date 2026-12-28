@@ -338,6 +338,8 @@ It reads the same options as the app (`data/config.txt`, the `Documents/carplay/
     its `pid` only if `/proc/<pid>/cmdline` is `cp_warm`, and its `decoder_pid` only if it is `gst-launch`.
     A warmer that dies or is killed without its own shutdown has its decoder killed by the service
     (`kill_orphan_decoder`): a MIX sink whose window is gone must not keep the video plane.
+    When it is the service that was killed (a launcher that crashes takes it along), the warmer sees that init is its parent and
+    ends by itself (`service-gone`, 1.11.0); before that it stayed, and the next service started a second one.
   * **Handoff:** when a CarPlay session starts, `cp_engine.py` calls `cp_warm.release_boot_warm()` to stop
     the parked warmer (≤ 1.5 s); if `state=warm`, the engine skips its in-session pre-warm clip and goes
     straight to receiver + role switch (if still `warming`, it falls back to the normal pre-warm).
