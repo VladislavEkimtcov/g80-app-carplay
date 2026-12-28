@@ -383,6 +383,24 @@ def t_bridge():
         link.step(0); turn(); link.send('audio want music auto'); turn(); new()
         B.work([], time.time() + 16)
         check(new() == ['audio done music device'] and B.conn is None, 'a receiver that hangs')
+        class W(object):
+            said, up = [], []
+            answer = said.append
+            on_link = up.append
+
+            def tick(self):
+                pass
+        link.step(0.05); link.step(0.05)
+        link.share.wheel = W()
+        link.try_at = -1e9
+        link.step(0); turn(); link.send('keys on 500'); turn()
+        check(new() == ['keys on 500'] and B.keys and W.up == [True], 'the wheel: up')
+        b.sendall(b'keys ready\naudio key next 1\n'); turn(); link.step(0.05)
+        check(W.said == ['ready'] and got[-1] == 'key next 1', 'and down: %r %r' % (W.said, got))
+        link.sock.close(); link.sock = None; turn()
+        check(new() == ['keys off'] and not B.keys, 'the receiver ended: the buttons are the car\'s at once')
+        b.sendall(b'keys ready\naudio key next 0\n'); turn()
+        check(new() == [], 'nobody there: nothing to say')
         chan.eof = False
         t = time.time()
         b.sendall(b'audio go\n')
@@ -393,6 +411,73 @@ def t_bridge():
             s.close()
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+def t_seek():
+    """The launcher gives SEEK to who has the music."""
+    got = []
+    sh = H.Share(lambda s: True)
+    sh.press = lambda n, d: got.append((n, d))
+    for x in ('key next 1', 'key next 0', 'key prev 1', 'key prev 0', 'key next', 'key up 1', 'key next 2'):
+        sh.on_line(x)
+    check(got == [('next', True), ('next', False), ('prev', True), ('prev', False)], 'SEEK: down and up: %r' % got)
+
+
+def t_wheel():
+    """Siri's buttons: the launcher's, or our own helper."""
+    clock, sent, up, link = Clock(), [], [], [True]
+
+    def send(line):
+        if link[0]:
+            sent.append(line)
+        return link[0]
+
+    def new():
+        o = sent[:]
+        del sent[:]
+        return o
+    own = Dumb()
+    w = H.Wheel(H.Share(send), own, up.append, 400, clock)
+    check(not w.alive() and not w.put('voice 1'), 'not started')
+    check(w.start() and w.alive() and new() == ['keys on 400'] and not own.up, 'the launcher is asked')
+    w.answer('ready')
+    check(up == ['ready'], 'ready')
+    for x in ('voice 1', 'siri 0', 'media 1', 'call 1', 'hb'):
+        check(w.put(x), x)
+    check(new() == ['keys voice 1', 'keys siri 0', 'keys call 1'], 'told, but not whose SEEK is')
+    for x in ('pre', 'hold', 'up', 'call 1'):
+        w.answer(x)
+    check(up[1:] == ['pre', 'hold', 'up', 'call 1'], 'its words come through')
+    del up[:]
+    check(w.put('quit') and not w.alive() and new() == ['keys off'] and up == ['gone'], 'given back')
+    w.answer('hold')
+    check(up == ['gone'], 'a late word is dropped')
+    del up[:]
+    w.start(); w.answer('ready'); new()
+    link[0] = False
+    w.on_link(False)
+    check(up == ['ready', 'gone'] and not w.alive(), 'the service is gone')
+    check(w.start() and own.up and w.put('media 1') and own.got == ['media 1'], 'then our own helper, which is told whose SEEK is')
+    own.close(); own.got = []
+    link[0] = True
+    w.on_link(True)
+    del up[:]
+    check(not w.alive() and w.start() and new() == ['keys on 400'], 'and the launcher again')
+    w.answer('no device')
+    check(own.up and w.alive() and w.mode == 'own' and up == [], 'refused: our own, at once')
+    w.answer('ready')
+    check(up == [], 'not mixed up')
+    own.close()
+    check(w.start() and own.up and new() == [], 'not asked again and again')
+    own.close(); w.on_link(True); w.start()
+    clock.t += 9; w.tick()
+    check(w.mode == 'asked', 'waits')
+    clock.t += 2; w.tick()
+    check(w.mode == 'own' and new() == ['keys on 400', 'keys off'], 'no answer: our own')
+    w.close()
+    check(not own.up and not w.alive() and new() == [], 'closed')
+    w.on_link(True); w.start(); new(); w.close()
+    check(new() == ['keys off'], 'closed while the launcher has them')
 
 
 def t_who():
@@ -419,7 +504,7 @@ def t_who():
 
 
 def main():
-    for f in (t_music, t_text, t_speech, t_talk, t_lanes, t_link, t_bridge, t_who):
+    for f in (t_music, t_text, t_speech, t_talk, t_lanes, t_link, t_bridge, t_seek, t_wheel, t_who):
         f()
     py2 = os.environ.get('CP_TEST_PY')
     if py2 and sys.version_info[0] == 3:

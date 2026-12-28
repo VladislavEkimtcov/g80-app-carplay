@@ -166,7 +166,7 @@ class PlugWatch(object):
 
 class AudioBridge(object):
     """The car's sound is shared out by the launcher (1.11.0, G80_AUDIO=1; spec 80 section 11.7), and CarPlay's sound is made
-    in the receiver, a root process without a line to it. So "audio ..." lines pass through here, both ways. This end decides
+    in the receiver, a root process without a line to it. So "audio ..." and "keys ..." (the wheel, 1.13.0) lines pass through here, both ways. This end decides
     nothing; it lets go for a receiver that is gone or hangs. Served by Chan.poll(), so also while a request waits."""
     GONE_S = 1.0                           # the receiver ended: its helpers close the channel and give the source back
     BEAT_S = 15.0                          # it says something every 2 s; cp_snd.py closes a channel after 15 s, too
@@ -180,6 +180,7 @@ class AudioBridge(object):
         self.beat_t = 0.0
         self.gone_t = self.stop_t = None
         self.held = {'music': False, 'voice': False}
+        self.keys = False                  # the receiver has buttons of the wheel
         try:
             if os.path.lexists(self.path):
                 os.unlink(self.path)
@@ -210,6 +211,9 @@ class AudioBridge(object):
             self.conn.close()
             self.conn = None
             self.log.add('audio: the receiver is gone (%s)' % why)
+            if self.keys:
+                self.keys = False
+                self.send('keys off')
 
     def work(self, ready, now):
         if self.srv in ready:
@@ -238,7 +242,7 @@ class AudioBridge(object):
                 lines = (self.buf + data).split(b'\n')
                 self.buf = lines.pop()[-1000:]
                 for x in lines:
-                    if x.startswith(b'audio '):
+                    if x.startswith((b'audio ', b'keys ')):
                         self.up(x.decode('ascii', 'replace'))
         if self.gone_t is not None and now - self.gone_t >= self.GONE_S:
             self.done('phone-gone')
@@ -255,7 +259,10 @@ class AudioBridge(object):
 
     def up(self, line):
         p = line.split()
-        if p[1:2] == ['want']:
+        if p[0] == 'keys':
+            if p[1:2] in (['on'], ['off']):
+                self.keys = p[1] == 'on'
+        elif p[1:2] == ['want']:
             self.held['music' if p[2:3] == ['music'] else 'voice'] = True
         elif p[1:2] == ['done'] and len(p) > 2 and p[2] in self.held:
             self.held[p[2]] = False
@@ -277,6 +284,8 @@ class AudioBridge(object):
                 return
             except (socket.error, OSError):
                 self.drop('it does not read')
+        if p[0] == 'keys':
+            return                         # "keys off" was said when it went
         if p[1:2] in (['yes'], ['stop'], ['hold']) and self.gone_t is None:
             self.held[what] = False
             self.send('audio done %s phone-gone' % what)
@@ -331,9 +340,9 @@ class Chan(object):
         if self.sock in r:
             self.receive()
         if self.side is not None:
-            while [x for x in self.lines if x.startswith('audio ')]:     # they never wait for an answer to a request
+            while [x for x in self.lines if x.startswith(('audio ', 'keys '))]:     # they never wait for an answer to a request
                 for i, x in enumerate(self.lines):
-                    if x.startswith('audio '):
+                    if x.startswith(('audio ', 'keys ')):
                         self.side.down(self.lines.pop(i), time.time())
                         break
             self.side.work(r, time.time())

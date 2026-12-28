@@ -42,5 +42,8 @@ echo "== CarPlay is killed while its music plays"
 grep -q 'PLAYS True' "$t/die" || { bad "no music before it"; tail -20 "$t/die"; }
 gx "$SRC" | grep -q ' 61 ' && bad "the source is still CarPlay's" || ok "the car's own source is back"
 key ccp_push; sleep 4; gx "$SRC" | grep -q ' 61 ' && ok "and Surround gets the sound when asked" || bad "no music: $(gx "$SRC")"
-gx "tail -n +$((n0 + 1)) $LL | grep audio:"
+echo "== the wheel's buttons (launcher 1.13.0), Surround playing"
+"$emu" exec 'python /tmp/share/share_e2e_guest.py wheel' 100 | tr -d '\r' | tee "$t/wheel"
+grep -q 'RESULT .* 0 failed' "$t/wheel" || BAD=$((BAD + 1))
+gx "tail -n +$((n0 + 1)) $LL | grep -E 'audio:| keys: '"
 echo "RESULT $BAD failed"; [ $BAD = 0 ]

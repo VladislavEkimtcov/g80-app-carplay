@@ -739,7 +739,7 @@ class Live15(L14.Live):
         self.send_hid(2, [0])
 
     def wheel(self, name, down):
-        """A button of the steering wheel that is CarPlay's now (cp_siri.py): SEEK, CALL, END."""
+        """A button of the steering wheel that is CarPlay's now: SEEK (from the launcher), CALL, END (cp_siri.py)."""
         res = ''
         self.touched()
         if name in ('next', 'prev'):             # held = the phone winds, as with the keys on its own headset
@@ -1271,18 +1271,37 @@ def on(name):
     return os.environ.get('X15_' + name, '0') == '1'
 
 
-def share(part):
-    """The relay's or Siri's hand on the car's sound asks the launcher first, when it shares the sound out (X15_AUDIO=1).
+def shared():
+    """The launcher's hand on the car's sound (cp_share.Share), when it shares it out (X15_AUDIO=1); else None.
     The relay is older than the receiver, so who started the music is asked from the receiver that is there by then."""
     if not on('AUDIO'):
-        return
+        return None
     try:
         import cp_share
         if not SHARE:
             SHARE.append(cp_share.make(lambda: RX[0].music_by() if RX else 'driver', A.log))
-        cp_share.attach(SHARE[0], part)
+            SHARE[0].press = lambda name, down: RX and RX[0].wheel(name, down)      # SEEK
+        return SHARE[0]
     except Exception as e:
         A.log('share: unavailable, the sound is taken unasked: %r' % (e,))
+        return None
+
+
+def share(part):
+    """The relay's or Siri's hand on the car's sound asks the launcher first."""
+    s = shared()
+    if s is not None:
+        import cp_share
+        cp_share.attach(s, part)
+
+
+def buttons(hold_ms):
+    """For cp_siri.make: the launcher holds the wheel's buttons (X15_WHEEL=1), or None: lib/cpkeys does."""
+    s = shared() if on('WHEEL') else None
+    if s is None:
+        return None
+    import cp_share
+    return lambda own, up: cp_share.Wheel(s, own, up, hold_ms)
 
 
 def music_relay(rx=None):
@@ -1415,9 +1434,10 @@ def siri_start(rx):
         if os.path.isdir(p) and p not in sys.path:
             sys.path.append(p)
         import cp_siri
+        hold_ms = common.env_int('SIRI_HOLD_MS', 500, 200, 900)
         SIRI = cp_siri.make(common.env_str('CPSIRI', '-'), common.env_str('CPKEYS', '-'), rx.siri_ask, rx.siri_ready,
                             speech=lambda on: MUSIC is not None and MUSIC.speech(on), log=A.log,
-                            hold_ms=common.env_int('SIRI_HOLD_MS', 500, 200, 900),
+                            hold_ms=hold_ms, wheel=buttons(hold_ms),
                             duplex=common.env_int('SIRI_DUPLEX', 0, 0, 1),
                             outdir=common.env_str('TMP', '/tmp/g80x15'),
                             on=on('SIRI'), sound=on('SIRI') or on('MUSIC'), extra=lambda: wheel_wants(rx.siri_ready), press=rx.wheel,

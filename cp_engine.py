@@ -1324,6 +1324,7 @@ class Engine(object):
                'NAVI_LEVEL': self.cfg['NAVI_LEVEL'], 'SIRI_LEVEL': self.cfg['SIRI_LEVEL'], 'CALL_KEYS': self.cfg['CALL_KEYS'],
                'SIRI': self.cfg['SIRI'], 'SIRI_HOLD_MS': self.cfg['SIRI_HOLD_MS'], 'SIRI_DUPLEX': self.cfg['SIRI_DUPLEX'],
                'AUDIO': int(os.environ.get('G80_AUDIO') == '1'),      # the launcher shares the sound out (cp_share.py)
+               'WHEEL': int(os.environ.get('G80_KEYS') == '1'),      # and the wheel's buttons
                'HUD': self.cfg['HUD'], 'HUD_METRIC': self.cfg['HUD_METRIC'], 'HUD_DUMP': self.data_dir or '',
                'HUD_PROFILE': os.pathsep.join([os.path.join(self.ship, 'hud_profile.txt'),
                                                os.path.join(self.data_dir or self.ship, 'hud_profile.txt')])}

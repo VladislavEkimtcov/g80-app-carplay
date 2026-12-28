@@ -5,7 +5,10 @@ buttons for CarPlay (spec 80 section 12).
     voice button --> lib/cpkeys (held = Siri, pressed = the car's own voice command) --> Siri --requestSiri--> iPhone
     iPhone --SETUP type 100 with input--> Siri --> lib/cpsiri (speakers plughw:0,0, microphone hw:1,0,3, echo out)
                                           Siri --> cp_snd.py (meego) --> MICOM 0x0112 01: the car's voice channel
-    SEEK, CALL, END --> lib/cpkeys --> Siri --> the receiver (song keys, iAP2 call control)
+    CALL, END --> lib/cpkeys --> Siri --> the receiver (iAP2 call control)
+
+With launcher 1.13.0 it is the launcher that holds the buttons (cp_share.Wheel in the place of lib/cpkeys), and SEEK comes from it
+while our music is the car's source; lib/cpkeys does both for an older one.
 
 Everything here runs only while a CarPlay session is live. The sound path is there with "Enable audio relay" or "Siri
 on voice button" (`sound`), the voice button's hold only with the second (`on`). The buttons go back to the car when
@@ -619,8 +622,9 @@ class Siri(object):
 
 def make(cpsiri, cpkeys, ask, ready, speech=None, log=None, hold_ms=500, duplex=0, outdir=None, snd_cmd=None,
          keys_cmd=None, player=None, recorder=None, mic_status=MIC_STATUS, clock_ioctl=1, source=None, on=True, sound=None,
-         extra=None, press=None, level=0):
-    """Siri with its real helpers and a timer thread; None when it cannot work here."""
+         extra=None, press=None, level=0, wheel=None):
+    """Siri with its real helpers and a timer thread; None when it cannot work here. wheel(own, on_line): what to use for
+    the buttons instead of cpkeys (own)."""
     log = log or (lambda s: None)
     cmd = snd_cmd or cp_music.snd_command()
     if cmd is None or not cpsiri or not os.path.exists(cpsiri):
@@ -632,6 +636,8 @@ def make(cpsiri, cpkeys, ask, ready, speech=None, log=None, hold_ms=500, duplex=
         return os.path.join(outdir, name) if outdir else None
     keys = LineProc('cpkeys', keys_cmd or [cpkeys, '--hold-ms', str(hold_ms)], None, lambda s: box[0].on_keys(s), log,
                     err('cpkeys.err'))
+    if wheel is not None:
+        keys = wheel(keys, lambda s: box[0].on_keys(s))
     args = [cpsiri, '--player', player or PLAYER % 'plughw:0,0', '--recorder', recorder or RECORDER % 'hw:1,0,3',
             '--clock', str(clock_ioctl), '--duplex', str(duplex)]
     if mic_status:

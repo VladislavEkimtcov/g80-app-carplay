@@ -190,7 +190,7 @@ carplay.log lines: `ride out n (<why>)`, `re-acquire n: ...`, `picture back x s 
 | BACK (press / release) | minimize | with `JOG=knob` (default), while the picture is up (state `live`): `back-handled` and CarPlay **`AC Back`** (`N back 1`/`0` on knob HID uuid `3`); on the plug-in / connecting / ended / error screens BACK parks (the phone has nothing to go back in; the release is still forwarded so no AC Back stays held). With `JOG=none` or `swipe`: `back-handled` and `park` (fallback). A held BACK does nothing more (the `long` status never came from UISM on the car; removed 2026-12-12) |
 | MENU | swallowed | the launcher's app menu (spec 30 §5.2, launcher 1.7.0 `menu_items`; CarPlay never sees the key): **Minimize** (= park; BACK or MENU goes back to CarPlay; launchers before 1.12.1 show **Back to CarPlay** above it) / **Clear navi arrow** (`menu hud-clear` → engine `hud-clear` → receiver key line `H clear`, docs/43 §4.1k; then back to CarPlay) / **Bad cable guard: On/Off** (`menu ride-out`, toggles `RIDE_OUT`, stays in menu) / **Auto-start on plug: On/Off** (`menu on-plug`, toggles `CARPLAY_ON_PLUG`, stays in menu) / **Enable audio relay: On/Off** (`menu music`, toggles `MUSIC`: sound, song and the tile in Home > Media, §11, §13, stays in menu) / **Siri on voice button: On/Off** (`menu siri`, `SIRI`, §12) / **CarPlay directions: On/Off** (`menu voice`, `NAVI_VOICE`, §11.6) / **Siri and call volume**, **Directions volume** (`menu siri-level|navi-level <dB>`, the launcher's adjuster, §11.6) / **Prewarm at boot: On/Off** (`menu warm-boot`, toggles `WARM_AT_BOOT`, stays in menu; in `menu_more`: shown by launcher 1.9.0 and later, whose menu scrolls) / **Stop CarPlay** (the launcher's `quit`: session torn down, app exits). Toggles write `Documents/carplay/config.txt` atomically and push live `menu-label` updates plus `set <KEY> <0|1>` to the engine; a change that the running session takes up only in part (`cp_proto.menu_notice`: relay, directions or Siri switched on, the cable guard either way, or the first of the boot service's settings) also sends `notice Restart the car to apply this change fully.` (launcher 1.10.0 shows it as a pop-up); `"menu_item"` stays in `app.json` for older launchers |
 | jog / tune spin | grabbed while the picture shows | to the phone (`J n`; `JOG=knob` sends wheel delta + rest on uuid `3`, `JOG=swipe` sends a swipe, `JOG=none` counts only) |
-| SEEK +/- | media keys | `K next/prev` (UISM did not deliver them to app 25 in M0; kept for when it does) |
+| SEEK +/- | media keys | the launcher's (1.13.0, spec 30 §12): to the phone while our music is the car's source (§11.5), else the car's. As a key of the app in front: `K next/prev` (UISM did not deliver them to app 25 in M0; kept for when it does) |
 | push / tunepush, tilts (incl. diagonals) | swallowed | with `JOG=knob` (default): `push`/`tunepush` → knob Select (`N select 1`/`0`), tilts → 4-way nudge (`T x y`, `±127` for 80 ms then rest, matching Durak's diagonal mapping). With `JOG=none`/`swipe`: swallowed |
 
 Fullscreen: no launcher header while CarPlay shows (an older launcher's header BACK = a BACK press + release).
@@ -462,7 +462,9 @@ iPhone ── type 100 media / 101 voice, RTP over UDP ──► lib/cpaudio ─
   change only; in between it is counted. A song without an artist shows its album (a podcast's show), one without a title
   its app.
 * **Somebody calls:** with `CALL_KEYS` (§12.4) the caller's name takes the song's place while it rings.
-* **SEEK on the wheel** is next and previous on the phone while our source is on (held: the phone winds), else the car's.
+* **SEEK, wheel and panel,** is next and previous on the phone while our source is on (held: the phone winds), else the car's. The launcher
+  decides it (1.13.0): `app.json` says `"keys": ["seek"]`, and `audio key next|prev 1|0` comes with the lines of §11.7. With an older
+  launcher `lib/cpkeys` does it (§12).
 * `Documents/carplay/music_last.txt`: the events of the last sessions, newest first, 64 KB at most (sources, streams, counts; no song names).
 
 ### 11.6 Directions over the car's own source
@@ -575,7 +577,10 @@ car speakers ◄── aplay plughw:0,0 ◄── lib/cpsiri ◄── RTP, 16 k
 car microphone ─► arecord hw:1,0,3 ──► lib/cpsiri ──► RTP, 20 ms packets ──► the iPhone's dataPort
 ```
 
-* **The button (cpkeys).** UISM starts the car's voice command on the button's *down* edge and Bluetooth Siri on the
+* **Who holds the buttons.** Since launcher 1.13.0 the launcher does (`G80_KEYS=1`; its spec 30 §12): `cp_share.Wheel` stands in the place of
+  cpkeys and sends the same words as `keys …` lines on the way of §11.7. When the launcher says `keys no …`, says nothing for 10 s or cannot be
+  reached, `lib/cpkeys` is started as with an older launcher.
+* **The button (cpkeys, and the launcher's own copy of it).** UISM starts the car's voice command on the button's *down* edge and Bluetooth Siri on the
   MICOM's long-press pulse (0.95 s), so the press has to be held back. cpkeys grabs the button device and puts a uinput
   stand-in in front of Xorg. The grab is taken only when Xorg reads the stand-in and no button is held, and given back
   the same way. If its loop hangs, `alarm()` ends it; if CarPlay dies, its input closes; if the receiver hangs, every key

@@ -4,7 +4,8 @@ CarPlay service from the card, Surround, UISM and MICOM manager. The relay, Siri
 are the real ones, the iPhone and the microphone stand-ins. Speech goes to ALSA's null device: the emulated card has one
 output, and Surround keeps it open. Guest root, Python 2.6.
 
-    share_e2e_guest.py [live | die]      live: music until Surround takes the sound; die: music, then killed"""
+    share_e2e_guest.py [live | die | wheel]     live: music until Surround takes the sound; die: music, then killed;
+                                                wheel: SEEK and the voice button, with Surround playing"""
 import os
 import sys
 import threading
@@ -25,17 +26,20 @@ LLOG = '/usr_data/g80/log/launcher.log'
 
 
 class World(A.World):
-    def __init__(self):
+    def __init__(self, siri=False):
         self.nat = A.dcard.Native(os.path.join(HERE, 'libcpchacha.so'))
         self.log, self.pressed, self.media, self.playing, self.key, self.who = [], [], None, False, 0, 'auto'
         null = M.PLAYER % 'null'
+        self.asked = []
+        self.share = H.make(lambda: self.who, self.say)
+        self.share.press = lambda name, down: self.pressed.append((name, down))
         self.m = M.make(os.path.join(HERE, 'cpaudio'), dev='plughw:0,0', voice_player=null,
                         pause=lambda: self.pressed.append('pause'), log=self.say, outdir=HERE, on=True, navi=True)
-        self.s = V.make(os.path.join(HERE, 'cpsiri'), os.path.join(HERE, 'cpkeys'), lambda a: True, lambda: True,
-                        speech=self.m.speech, log=self.say, outdir=HERE, on=False, sound=True, mic_status=None, clock_ioctl=0,
+        self.s = V.make(os.path.join(HERE, 'cpsiri'), os.path.join(HERE, 'cpkeys'), lambda a: self.asked.append(a) or True, lambda: True,
+                        speech=self.m.speech, log=self.say, outdir=HERE, on=siri, sound=True, mic_status=None, clock_ioctl=0,
                         player=null, recorder='exec %s %s mic' % (sys.executable, os.path.join(HERE, 'siri_e2e_guest.py')),
-                        extra=lambda: {'media': int(self.m.holds()), 'call': 0})
-        self.share = H.make(lambda: self.who, self.say)
+                        extra=lambda: {'media': int(self.m.holds()), 'call': 0},
+                        wheel=lambda own, up: H.Wheel(self.share, own, up))
         for x in (self.m, self.s):
             H.attach(self.share, x)
 
@@ -111,6 +115,47 @@ def main():
     return 1 if G.RES[1] else 0
 
 
+def wheel():
+    """The wheel's buttons through the launcher (1.13.0): Surround plays, then the phone."""
+    b = G.Buttons()
+    time.sleep(4)
+    G.WANT = A.re.compile(r' KEY P\[F\d\]')
+    t = G.Tail()
+    w = World(siri=True)
+    check(until(lambda: w.s.taken, 30) and w.s.keys.mode == 'on', 'the launcher holds the buttons for CarPlay: %r' % w.s.keys.mode)
+    time.sleep(1.5)
+    t.new(0)
+    b.press(A.SEEK_NEXT)
+    got = t.new(1)
+    check(got == [] and w.pressed == [], 'SEEK with Surround\'s music: not the car\'s, not the phone\'s: %r %r' % (got, w.pressed))
+    b.hold(1.6)
+    time.sleep(0.5)
+    check(w.asked[:3] == [1, 2, 3] and t.new(0.5) == [], 'the voice button held is Siri\'s: %r' % w.asked)
+    time.sleep(7)
+    w.who = 'driver'
+    w.music()
+    check(until(lambda: w.m.holds(), 10), 'the phone\'s music')
+    time.sleep(2)
+    w.pressed[:] = []
+    t.new(0)
+    b.press(A.SEEK_NEXT)
+    got = t.new(1)
+    check(w.pressed == [('next', True), ('next', False)] and got == [], 'SEEK is the phone\'s: %r %r' % (w.pressed, got))
+    w.quiet()
+    w.m.set(False)
+    time.sleep(3)
+    t.new(0)
+    b.press(A.SEEK_NEXT)
+    got = t.new(1)
+    check(A.has(got, 'KEY P[F6]') == 1 and len(w.pressed) == 2, 'nobody\'s music: the car\'s: %r' % got)
+    w.s.stop()
+    w.m.stop()
+    b.press(A.SEEK_NEXT)
+    got = t.new(1)
+    check(A.has(got, 'KEY P[F6]') == 1, 'and after CarPlay ended: %r' % got)
+    out('RESULT %d passed, %d failed' % tuple(G.RES))
+
+
 def live(die):
     w = World()
     w.who = 'driver'
@@ -133,5 +178,7 @@ def live(die):
 if __name__ == '__main__':
     if sys.argv[1:2] in (['live'], ['die']):
         live(sys.argv[1] == 'die')
+    elif sys.argv[1:2] == ['wheel']:
+        wheel()
     else:
         sys.exit(main())

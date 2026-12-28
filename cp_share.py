@@ -11,6 +11,9 @@ The relay and Siri talk to cp_snd.py through an object with start, put, alive an
 holds "main 1", "say 1" and "mix 1" back until the launcher has said yes, and tells it when CarPlay has let go. It is
 attached only when the launcher shares the sound out (X15_AUDIO=1); without it nothing here runs.
 
+SEEK is the launcher's to give (launcher 1.13.0, its section 12): "audio key next|prev 1|0" comes in here while our music is the
+car's source. Wheel asks it for the other buttons (voice, CALL, END) and is Siri's `keys` in the place of lib/cpkeys.
+
 When the service cannot be reached, everything goes on unasked, as with an older launcher; when it is back it is told
 what CarPlay holds. Lock order: relay or Siri, then Share. Share never calls up with its own lock held.
 
@@ -47,6 +50,8 @@ class Share(object):
         self.lock = threading.RLock()
         self.gates = []
         self.let_go = lambda why: False  # the relay's
+        self.press = lambda name, down: None     # SEEK: next, prev
+        self.wheel = None
         self.music = None                # None, asked, yes, giving
         self.music_at = 0.0
         self.music_gate = None
@@ -236,6 +241,8 @@ class Share(object):
                     if KIND[c] == p[1] and x[0] == 'asked':
                         x[0] = None
                         calls.append((x[2].up, 'refused %s: busy' % c))
+            elif len(p) == 3 and p[0] == 'key' and p[1] in ('next', 'prev') and p[2] in ('0', '1'):
+                calls.append((lambda down, name=p[1]: self.press(name, down), p[2] == '1'))
             elif p[:2] == ['stop', 'music'] or p == ['hold']:
                 # no other app speaks today, so "hold" is not worth a pause of its own: CarPlay lets go
                 if self.music == 'yes':
@@ -318,6 +325,84 @@ class SndGate(object):
         self.up(line)
 
 
+class Wheel(object):
+    """The voice button, CALL and END through the launcher, which alone holds the car's button device (its keys.c). LineProc-like,
+    with the words of lib/cpkeys.c. own: that helper's LineProc; it is used when the launcher says no or cannot be
+    reached. on_line: Siri's."""
+    ANSWER_S = 10.0                      # the launcher's helper needs up to 1.5 s to take the buttons
+
+    def __init__(self, share, own, on_line, hold_ms=500, clock=time.time):
+        self.share, self.own, self.on_line, self.hold_ms, self.clock = share, own, on_line, hold_ms, clock
+        self.mode = None                 # None, asked, on (the launcher's), own
+        self.at = 0.0
+        self.refused = False
+        share.wheel = self
+
+    def _send(self, line):
+        self.share.lock.acquire()        # one line at a time
+        try:
+            return self.share.send_out('keys ' + line)
+        finally:
+            self.share.lock.release()
+
+    def start(self):
+        if not self.refused and self._send('on %d' % self.hold_ms):
+            self.mode, self.at = 'asked', self.clock()
+            return True
+        self.mode = 'own'
+        return self.own.start()
+
+    def alive(self):
+        return self.own.alive() if self.mode == 'own' else self.mode is not None
+
+    def put(self, line):
+        if self.mode == 'own':
+            return self.own.put(line)
+        if self.mode is None:
+            return False
+        if line == 'quit':
+            self._send('off')
+            self.mode = None
+            self.on_line('gone')
+            return True
+        if line.split()[0] in ('media', 'hb'):   # the launcher knows whose SEEK is
+            return True
+        return self._send(line)
+
+    def close(self, wait=4.0):
+        if self.mode in ('asked', 'on'):
+            self._send('off')
+        self.mode = None
+        self.own.close(wait)
+
+    # -- from the link's thread, without Share's lock
+    def answer(self, line):
+        if self.mode not in ('asked', 'on'):
+            return
+        if line.startswith('no'):
+            self.share.log('wheel: the launcher: %s: our own helper' % line)
+            self.refused = True
+            self.mode = 'own'
+            if not self.own.start():
+                self.on_line('gone')
+            return
+        if line == 'ready':
+            self.mode = 'on'
+        self.on_line(line)
+
+    def on_link(self, up):
+        if up:
+            self.refused = False
+        elif self.mode in ('asked', 'on'):
+            self.mode = None
+            self.on_line('gone')
+
+    def tick(self):
+        if self.mode == 'asked' and self.clock() - self.at > self.ANSWER_S:
+            self._send('off')
+            self.answer('no answer')
+
+
 def attach(share, part):
     """part: the Relay or Siri."""
     g = SndGate(share, part.snd, part.on_snd)
@@ -364,6 +449,8 @@ class Link(object):
         self.sock, self.buf = s, b''
         self.log('share: the launcher shares the sound out')
         self.share.on_link(True)
+        if self.share.wheel is not None:
+            self.share.wheel.on_link(True)
 
     def _drop(self):
         s, self.sock = self.sock, None
@@ -371,6 +458,8 @@ class Link(object):
             s.close()
             self.log('share: the service is gone: unasked until it is back')
             self.share.on_link(False)
+            if self.share.wheel is not None:
+                self.share.wheel.on_link(False)
 
     def step(self, wait=0.1):
         now = time.time()
@@ -401,7 +490,11 @@ class Link(object):
                 for x in lines:
                     if x.startswith(b'audio '):
                         self.share.on_line(x[6:].decode('ascii', 'replace'))
+                    elif x.startswith(b'keys ') and self.share.wheel is not None:
+                        self.share.wheel.answer(x[5:].decode('ascii', 'replace'))
         self.share.tick()
+        if self.share.wheel is not None:
+            self.share.wheel.tick()
 
     def run(self):
         while not self.stopped:

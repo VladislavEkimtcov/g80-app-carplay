@@ -11,7 +11,7 @@ to this process over its stdin/stdout; it outlives us only to tear the session d
 
 Keys (cp_proto.key_action): with JOG=knob (default), CarPlay takes over the jog dial (rotation, push,
 tilts) and, while the picture is up, BACK (AC Back on the phone; on the plug-in / ended / error screens
-BACK parks as in every mode); MENU opens the launcher's menu (Back to CarPlay / Minimize / Stop
+BACK parks as in every mode); MENU opens the launcher's menu (Minimize / Clear navi arrow / settings / Stop
 CarPlay; Stop = the launcher's quit, the iPhone is let go) and HOME sends CarPlay to the background while
 keeping the phone connected. With JOG=none or swipe, BACK hides CarPlay behind the Apps grid ("park").
 BACK held does nothing more than BACK (it never arrived from UISM on the car). MAP, the app keys, volume

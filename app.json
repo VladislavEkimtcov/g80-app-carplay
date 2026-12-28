@@ -15,5 +15,5 @@
    {"id":"navi-level","label":"Directions volume: Normal","stay":true,"range":[-12,12,2]},
    {"id":"warm-boot","label":"Prewarm at boot: On","stay":true}
  ],
- "service":{"exec":"bin/carplay-service"},
+ "service":{"exec":"bin/carplay-service","keys":["seek"]},
  "min_free_mb":30,"order":5,"lang":["en"]}
