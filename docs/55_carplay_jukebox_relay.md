@@ -126,7 +126,8 @@ car; deeper notes in [59](59_mib2q_surround_carplay_notes.md)) and `shihabal3amr
 * Per packet: ChaCha20-Poly1305 with the key `shk` from SETUP. Requests to answer: `SETRATE`, `GETANCHOR`,
   `SETRATEANCHORTIME`, `FLUSHBUFFERED`, `SETMAGICCOOKIE`. We answer 501 to unknown ones.
 * Apple Music uses it. Spotify does not [P]; it stays on type 100.
-* No open APAC decoder was found (ffmpeg's `apac` is another codec); the Audi project's comes from a licensed Pioneer library
+* An open APAC decoder exists since November 2026: https://github.com/SakuzyPeng/MacinDecode-APAC-Core (Rust, MIT, 5.1), not tried by us yet.
+  ffmpeg's `apac` is another codec; the Audi project's comes from a licensed Pioneer library
   and is, in its own words, not publishable.
 
 **The car's side of it works** (measured on the car, 2026-12-23, from files, without a phone): the amplifier decodes AC-3 5.1 and DTS 5.1,
