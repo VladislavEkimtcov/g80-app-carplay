@@ -236,6 +236,12 @@ def same_file(a, b):
         return False
 
 
+def shared():
+    """What the launcher shares out (spec 30 sections 11, 12), for cp_root.sh's last argument: sudo drops our environment (the
+    factory's sudoers: env_reset), so until 1.12.0 the engine in the car never knew and never asked the launcher."""
+    return ','.join([w for w, k in (('audio', 'G80_AUDIO'), ('keys', 'G80_KEYS')) if os.environ.get(k) == '1']) or '-'
+
+
 def engine_command(app_dir, args):
     """(argv, None) to start the engine, or (None, reason shown on the screen). With the sudo route the
     caller calls release_route() right after starting argv (or failing to)."""
@@ -424,7 +430,7 @@ class App(object):
             if now < self.eng_wait_until:
                 return
         self.eng_wait_until = None
-        args = ['g80carplay', self.app_dir, self.data_dir, str(self.wid), str(self.w), str(self.h)]
+        args = ['g80carplay', self.app_dir, self.data_dir, str(self.wid), str(self.w), str(self.h), shared()]
         cmd, why = engine_command(self.app_dir, args)
         if cmd is None:
             self.log('engine not started: %s' % why)

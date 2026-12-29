@@ -311,8 +311,8 @@ CONFIG = {
     # accepting yet, so not in the menu; a try that fails is not repeated (Documents/carplay/call_keys.txt)
     'CALL_KEYS': (0, 'int', 0, 1),
     # Siri on the steering wheel's voice button: held = CarPlay's Siri, pressed = the car's own voice command
-    # (section 12). Off until the car has proven it
-    'SIRI': (0, 'int', 0, 1),
+    # (section 12). On by default since 1.12.0 (owner, 2026-12-29)
+    'SIRI': (1, 'int', 0, 1),
     'SIRI_HOLD_MS': (500, 'int', 200, 900), # a press this long is Siri's (the car's own long press: about 950 ms)
     'SIRI_DUPLEX': (0, 'int', 0, 1),        # 1 = the microphone is never closed, even before the echo canceller has learned the car
     # docs/47: the switch back to host waits for a quiet USB link (at least MIN s, at most MAX s); a link

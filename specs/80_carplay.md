@@ -81,7 +81,10 @@ finish the teardown; a new engine waits for an old one (pid file `/tmp/g80carpla
 
 The session needs root (otg_mode sysfs writes, `/dev/i2c-0` MFi chip, `ifconfig ncm0`). The factory sudoers
 lets meego run `/bin/cp` and `/tmp/AppUpgrade` without a password, so `cp_app.py` does
-`sudo -n /bin/cp bin/cp_root.sh /tmp/AppUpgrade` then `sudo -n /tmp/AppUpgrade g80carplay <app> <data> <wid> <w> <h>`.
+`sudo -n /bin/cp bin/cp_root.sh /tmp/AppUpgrade` then `sudo -n /tmp/AppUpgrade g80carplay <app> <data> <wid> <w> <h> <audio,keys>`. The last argument is what the launcher shares out
+(`G80_AUDIO`, `G80_KEYS`; `-` = nothing); `cp_root.sh` sets both again. **`sudo` drops the environment** (the factory's `/etc/sudoers`:
+`Defaults env_reset`, neither name in `env_keep`). Up to 1.11.1 nothing carried them over, so in a car §11.7 and the launcher's buttons (§12)
+never ran, while every test that starts the receiver's parts by itself passed (found 2026-12-29).
 Never while a card update runs (a process whose argv ends in `AppUpgrade`). `cp_root.sh` removes
 `/tmp/AppUpgrade` at once, validates its arguments, copies `lib/` and `data/` (not `data/sim`) to
 `/tmp/g80carplay/run.<pid>/` and execs the engine there. If the sudo step fails the screen says "This car
@@ -147,6 +150,11 @@ Each session adds a `startup:` line (`cp_proto.StartupTimes`) at its first pictu
 seconds after the plug-in for `settle viewer decoder prewarm rx_start rx_ready switch ncm carrier st_waiting
 st_session picture`, then `front 0|1`, `carrier_drops n` (+ `carrier_lost` time: the H1 check of docs/38 §4)
 and `end <reason>`.
+**What survives the end** (1.12.0). `siri_last.txt`, `music_last.txt` and `guidance_last.txt` (which app guides, whether it gives a car its
+guidance, whether maneuvers came; no names of places) are written every minute when there is something new, and at once when the session is
+to end, before anything is closed. Before, they were written last, after the helpers had ended; the launcher leaves an app 2 s, so a session that ended with CarPlay
+closed or the car switched off mostly left nothing. `carplay.log`: `engine start …, the launcher shares out: sound buttons`. `service.log`: `wheel: on | ready | lost
+| no … | off`, `voice button held: ours | the car's`, `music: want … | yes … | no … | done …`, `press: hold | tap | SEEK next | SEEK prev` (400 lines a receiver).
 Children's stdout go to `/dev/null` (nothing may fill the 20 MB `/tmp`, docs/34 §0). `REPORT=1`: the first
 `LOG_SECS` of each session are logged in RAM and copied to `Documents/carplay/reports/cp_<stamp>/` (last 3).
 Nothing is written to the unit's flash.
@@ -240,7 +248,7 @@ executed): PREWARM, PREWARM_SECS, PREWARM_PICS, PREWARM_SETTLE, OVERLAP, PLUG_SE
 PHONE_SILENT_WARN, PHONE_SILENT_EXIT, NATIVE, NATIVE_QUEUE, NATIVE_AUD, MAX_FPS, AUTO_FG, REPORT, LOG_SECS, SIMULATE, HUD,
 RIDE_OUT, RIDE_OUT_SECS (the bad cable guard, §4.5; default on, 20 s),
 MUSIC, MUSIC_DEV, MUSIC_HOLD (§11; MUSIC default off), NAVI (§11.6; default off), NAVI_VOICE (§11.6; default on),
-SIRI, SIRI_HOLD_MS, SIRI_DUPLEX (§12; SIRI default off), CALL_KEYS (§12.4; default off, not in the menu),
+SIRI, SIRI_HOLD_MS, SIRI_DUPLEX (§12; SIRI default on since 1.12.0), CALL_KEYS (§12.4; default off, not in the menu),
 CARPLAY_ON_PLUG, WARM_AT_BOOT (read by the service, §10; both default on since 1.3.0),
 (JUKEBOX_TILE is gone: the tile goes with MUSIC, §13; an old card's line is passed over),
 HUD_METRIC (HUD=1: the receiver subscribes to the phone's route guidance and relays the turn arrow to the
@@ -521,7 +529,9 @@ the real Xorg, UISM, MICOM manager and ALSA, and with the map card in the slot t
 ### 11.7 Sharing the car's sound with other apps (`cp_share.py`; launcher 1.11.0, `G80_AUDIO=1`)
 
 The launcher decides which app may play, speak or listen (g80-platform `specs/30_launcher.md` §11). Without `G80_AUDIO` nothing
-of this section runs and no `audio` line is sent.
+of this section runs and no `audio` line is sent. **In a car this is untested before 1.12.0:** `G80_AUDIO` did not get through `sudo` (§4.1), so CarPlay
+took the source unasked, the launcher knew of no music of CarPlay's, and SEEK (its spec 30 §12) stayed the car's: with news playing on the
+phone it changed the SiriusXM channel (2026-12-28).
 
 ```
 Relay ─► SndGate ─► cp_snd.py       Share (one state for both) ─► Link ─► /tmp/g80carplay_audio.sock ─► cp_service.py ─► launcher
@@ -573,9 +583,9 @@ Tests: `t_cluster`, `t_paint`; `cluster_emulator_e2e.sh` (the real radio app, UI
 1.5.0: the unit's ALSA library writes 24 KB of debug lines a second to `aplay`'s stderr, which went into a file in
 `/tmp` (20 MB of RAM): full after about 14 minutes. `lib/cperr.h` now passes on only the real messages, 40 at most.
 
-## 12. Siri, calls and voice apps (1.5.0; calls and the echo canceller 1.7.0, 2026-12-23; host-tested and run in the emulator against the real Xorg, UISM, AppVR and MICOM manager, not yet on the car)
+## 12. Siri, calls and voice apps (1.5.0; calls and the echo canceller 1.7.0, 2026-12-23; the hold, Siri and calls worked in the car with `lib/cpkeys`; through the launcher: emulator only)
 
-**Off by default** (`SIRI=0`; MENU → `Siri on voice button`) until the car has proven it. The sound path without the button
+**On by default since 1.12.0** (`SIRI=1`; MENU → `Siri on voice button`; owner, 2026-12-29). The sound path without the button
 (Siri opened on the phone, calls, voice apps) is there with `MUSIC=1`, too. While CarPlay runs, with `SIRI=1`:
 
 | The driver | Gets |
@@ -597,9 +607,13 @@ car speakers ◄── aplay plughw:0,0 ◄── lib/cpsiri ◄── RTP, 16 k
 car microphone ─► arecord hw:1,0,3 ──► lib/cpsiri ──► RTP, 20 ms packets ──► the iPhone's dataPort
 ```
 
-* **Who holds the buttons.** Since launcher 1.13.0 the launcher does (`G80_KEYS=1`; its spec 30 §12): `cp_share.Wheel` stands in the place of
-  cpkeys and sends the same words as `keys …` lines on the way of §11.7. When the launcher says `keys no …`, says nothing for 10 s or cannot be
-  reached, `lib/cpkeys` is started as with an older launcher.
+* **Who holds the buttons.** The launcher (`G80_KEYS=1`; its spec 30 §12), all the time since its 1.19.0: `cp_share.Wheel` stands in the place of
+  cpkeys and sends the same words as `keys …` lines on the way of §11.7. The wish stands as long as the session: `keys on` is said again every 5 s until
+  `keys ready`, and at once when the service is there (again), so the order in which launcher, helper, service and session start does not matter. After `keys
+  lost` the launcher says `ready` by itself. Our own `lib/cpkeys` is not tried beside it: one process can hold the device. It runs only when
+  `G80_KEYS` is not set. CarPlay 1.12.0 needs system 1.21.0 (`requires_core`).
+* **Why the hold was the car's on 2026-12-28:** `G80_KEYS` was lost in `sudo` (§4.1), so CarPlay started `lib/cpkeys`, while the launcher's helper held the
+  device (either of its settings was on). `cpkeys` was refused, and nobody of ours asked for the voice button.
 * **The button (cpkeys, and the launcher's own copy of it).** UISM starts the car's voice command on the button's *down* edge and Bluetooth Siri on the
   MICOM's long-press pulse (0.95 s), so the press has to be held back. cpkeys grabs the button device and puts a uinput
   stand-in in front of Xorg. The grab is taken only when Xorg reads the stand-in and no button is held, and given back
@@ -626,6 +640,8 @@ car microphone ─► arecord hw:1,0,3 ──► lib/cpsiri ──► RTP, 20 ms
   the time stamps. The format is checked against a published test vector (steelbrain-carplay, MIT).
 * **When something is missing** (no helper, no microphone, no channel) the button stays the car's, or the phone gets
   silence; the microphone is tried 3 times more. Nothing here can end the CarPlay session.
+* **A channel is closed when it is closed**, whoever opened it. Our own `mix 0` line in the car's log also ends what was taken for the car's (1.12.0); else
+  one missed line left every button with the car until the session's end.
 * `Documents/carplay/siri_last.txt`: the last sessions' events, times and sound levels, newest first. No sound, no words, no keys.
 
 **What only the car can show:** that the voice channel brings the microphone to `hw:1,0,3` for us as it does for AppVR

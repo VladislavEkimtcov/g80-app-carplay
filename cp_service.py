@@ -181,6 +181,7 @@ class AudioBridge(object):
         self.gone_t = self.stop_t = None
         self.held = {'music': False, 'voice': False}
         self.keys = False                  # the receiver has buttons of the wheel
+        self.said, self.lines = {}, 0      # what the log has of the sound and the buttons
         try:
             if os.path.lexists(self.path):
                 os.unlink(self.path)
@@ -228,6 +229,7 @@ class AudioBridge(object):
                 self.done('end')
                 c.setblocking(0)
                 self.conn, self.buf, self.beat_t = c, b'', now
+                self.said, self.lines = {}, 0
                 self.log.add('audio: the receiver asks through this service')
         elif self.conn in ready:
             try:
@@ -257,8 +259,39 @@ class AudioBridge(object):
                 self.drop('it did not let go')
                 self.gone_t = now if self.held['voice'] else None
 
+    LINES = 400                            # log lines for one receiver
+
+    def tell(self, what, line):
+        if self.said.get(what) == line and what != 'press':
+            return
+        self.said[what] = line
+        self.lines += 1
+        if self.lines <= self.LINES:
+            self.log.add('%s: %s%s' % (what, line, ' (the last of these lines for this receiver)' if self.lines == self.LINES else ''))
+
+    def note(self, p):
+        """The log: who has the music, whether the launcher holds the wheel's buttons for us, and each press that we got."""
+        w = p[1:2]
+        if p[0] == 'keys':
+            if w in (['ready'], ['lost'], ['no']):
+                self.tell('wheel', ' '.join(p[1:]))
+            elif w == ['off'] or w == ['on'] and self.said.get('wheel') in (None, 'off'):
+                self.tell('wheel', w[0])
+            elif w == ['voice']:
+                self.tell('voice button held', p[2:] == ['1'] and 'ours' or 'the car\'s')
+            elif w in (['hold'], ['tap']) or w in (['call'], ['end']) and p[2:] == ['1']:
+                self.tell('press', w[0])
+        elif w == ['key']:
+            if p[3:] == ['1']:
+                self.tell('press', 'SEEK %s' % p[2])
+        elif w == ['want'] and self.said.get('music', '').startswith('no'):
+            pass                           # refused, it asks again twice a second
+        elif p[2:3] == ['music'] or w in (['hold'], ['go']):
+            self.tell('music', ' '.join(p[1:]))
+
     def up(self, line):
         p = line.split()
+        self.note(p)
         if p[0] == 'keys':
             if p[1:2] in (['on'], ['off']):
                 self.keys = p[1] == 'on'
@@ -273,8 +306,11 @@ class AudioBridge(object):
     def down(self, line, now):
         """A line of the launcher."""
         p = line.split()
+        self.note(p)
         what = 'music' if p[2:3] == ['music'] or p[1:2] == ['hold'] else 'voice'
-        if p[1:2] == ['no']:
+        if p[0] == 'keys':
+            pass
+        elif p[1:2] == ['no']:
             self.held[what] = False
         elif p[1:2] == ['stop'] and self.held['music']:
             self.stop_t = now

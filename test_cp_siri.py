@@ -4,6 +4,7 @@ section 12).
 
     python3 test_cp_siri.py          CP_TEST_PY=/full/path/python2.7 also runs the pure parts under Python 2
 """
+import collections
 import math
 import os
 import shutil
@@ -407,6 +408,79 @@ def t_life():
     check(r.keys.starts == n + 1, 'and on again, live')
 
 
+def t_buttons_lost():
+    """The launcher's helper ended, or the way to it: the car has the buttons until "ready"."""
+    r = Rig()
+    r.run(0.1)
+    r.s.on_keys('hold')
+    r.clear()
+    r.s.on_keys('lost')
+    check(r.asked[-1] == 3 and not r.s.taken and not r.s.held, 'held then: "button up" to the phone, nobody else will say it: %r' % r.asked)
+    r.clear()
+    r.s.on_keys('ready')
+    r.run(0.1)
+    check(r.s.taken and 'voice 1' in r.keys.got and r.keys.starts == 1, 'back: told all again: %r' % r.keys.got)
+    # our "mix 1" came late in the car's log and was taken for the car's; our own closing ends that, too
+    r = Rig()
+    r.log.ev = [('mix', 1, 1)]
+    r.run(0.3)
+    check('pass 1' in r.keys.got and r.s.busy, 'somebody has the microphone')
+    r.s.sent.append((0, r.c.t))
+    r.log.ev = [('mix', 1, 0)]
+    r.run(0.3)
+    check(not r.s.busy and not r.s.car_open and [x for x in r.keys.got if x[:4] == 'pass'][-1] == 'pass 0',
+          'closed is closed, whoever closed it: the voice button does not stay the car\'s')
+
+
+def t_kept(tmp):
+    """The records on the card, written while the session runs."""
+    import x15_live as X15
+    p = os.path.join(tmp, 'kept.txt')
+    open(p, 'w').write('---- before\n    1.00 old\n')
+    k, ev = X15.Kept(p), collections.deque(maxlen=3)
+    k.save(ev)
+    check(open(p).read().startswith('---- before'), 'nothing happened: nothing is written')
+    ev.append('    1.00 a')
+    k.save(ev)
+    ev.append(u'    2.00 b')
+    k.save(ev)
+    txt = open(p).read()
+    check(txt.count('----') == 2 and txt.split('\n')[1:] == ['    1.00 a', '    2.00 b', '---- before', '    1.00 old', ''],
+          'this session once, then the earlier ones: %r' % txt)
+    at = os.stat(p).st_ino
+    k.save(ev)
+    check(os.stat(p).st_ino == at, 'nothing new: not written again')
+    X15.Kept(os.path.join(tmp, 'no', 'such')).save(ev)
+
+    # the session is to end: written before anything is closed, whatever closing takes
+    class Part(object):
+        events = ['    1.00 button: hold']
+
+    class Rx(object):
+        quit = exiting = False
+    keep, d, rx = (X15.SIRI, X15.MUSIC, X15.HUD_RELAY, X15.KEEP_S), os.path.join(tmp, 'card'), Rx()
+    os.makedirs(d)
+    old = os.environ.get('X15_HUD_DUMP')
+    os.environ['X15_HUD_DUMP'] = d
+    X15.SIRI, X15.MUSIC, X15.HUD_RELAY, X15.KEEP_S = Part(), None, None, 0.3
+    th = threading.Thread(target=X15.keep_run, args=(rx,))
+    th.start()
+    f = os.path.join(d, 'siri_last.txt')
+    time.sleep(0.8)
+    check(os.path.exists(f) and 'hold' in open(f).read(), 'while it runs')
+    X15.KEEP_S = 60.0
+    time.sleep(0.4)
+    Part.events = Part.events + ['    2.00 button: up']
+    rx.exiting = True
+    th.join(2.0)
+    check(not th.is_alive() and 'button: up' in open(f).read(), 'and at the word that it ends')
+    X15.SIRI, X15.MUSIC, X15.HUD_RELAY, X15.KEEP_S = keep
+    if old is None:
+        del os.environ['X15_HUD_DUMP']
+    else:
+        os.environ['X15_HUD_DUMP'] = old
+
+
 def t_failures():
     r = Rig()
     r.s.on_keys('hold')
@@ -462,7 +536,7 @@ def t_relay():
 def t_menu():
     import cp_proto as P
     import json
-    check(P.CONFIG['SIRI'][0] == 0, 'off until the car has proven it')
+    check(P.CONFIG['SIRI'][0] == 1, 'on by default (owner, 2026-12-29)')
     check(P.parse_app_line('set SIRI 1') == ('set', 'SIRI', 1) and P.menu_toggle_label('siri', False) ==
           'Siri on voice button: Off', 'the menu\'s switch')
     items = json.load(open(os.path.join(HERE, 'app.json')))['menu_items']
@@ -1213,10 +1287,11 @@ def main():
     pure = '--pure' in sys.argv
     tmp = tempfile.mkdtemp(prefix='cp_siri_')
     try:
-        for f in (t_gate, t_serve, t_hold, t_source, t_silent, t_phone_opens, t_car, t_calls, t_life, t_failures, t_relay, t_menu):
+        for f in (t_gate, t_serve, t_hold, t_source, t_silent, t_phone_opens, t_car, t_calls, t_life, t_buttons_lost, t_failures, t_relay, t_menu):
             f()
         if not pure:
             t_glue(tmp)
+            t_kept(tmp)
             t_keys(tmp)
             exe, nat = build(tmp)
             t_vector(exe)

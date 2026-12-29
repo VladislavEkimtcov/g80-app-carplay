@@ -89,8 +89,8 @@ SIRI_LEVEL=0
 # Siri on the steering wheel's voice button (MENU > Siri on voice button), only while CarPlay runs: hold the
 # button (SIRI_HOLD_MS milliseconds) = CarPlay's Siri through the car's microphone and speakers; press it = the
 # car's own voice command, as ever. SIRI_DUPLEX=1 never closes the microphone, even before the echo canceller has
-# learned the car. Off (0) until proven on the car. Times and levels of the last session: siri_last.txt
-SIRI=0
+# learned the car. SIRI=0: the held button is the car's, too. Times and levels of the last sessions: siri_last.txt
+SIRI=1
 SIRI_HOLD_MS=500
 SIRI_DUPLEX=0
 # CALL and END on the wheel for the iPhone's own calls (not in the menu: an experiment). It tells the iPhone about a

@@ -221,6 +221,31 @@ def t_encoder():
     check(H.decode(0x7FF, b'') is None, 'decoder ignores others')
 
 
+def t_facts():
+    """Who guides and whether it gives a car its guidance (0x5201 parameters 0x13, 0x14): for guidance_last.txt."""
+    r, sink, clk, logs = relay()
+    wire = H.wire_params(H.build_update(1, source='Waze', supports=0, road='Secret Road'))
+    import x6_carplay as X6
+    for _ in range(3):
+        r.on_iap2(H.MSG_UPDATE, X6.parse_params(wire))
+    check(len(r.facts) == 1 and '"Waze", supports route guidance: 0, route: route-set, maneuvers: none yet' in r.facts[0]
+          and sink.frames == [], 'an app that gives none: said once: %r' % list(r.facts))
+    clk.t += 5
+    r.on_iap2(H.MSG_UPDATE, H.build_update(1, [1], 400, '0.2', 1, source='Waze', supports=1))
+    r.on_iap2(H.MSG_MANEUVER, H.build_maneuver(1, 1, 'Oak'))
+    r.on_iap2(H.MSG_MANEUVER, H.build_maneuver(2, 1, 'Elm'))
+    check(len(r.facts) == 3 and 'supports route guidance: 1' in r.facts[1] and 'maneuvers: yes' in r.facts[2], 'one that does: %r' % list(r.facts))
+    check(len(sink.frames) == 1, 'the arrow does not ask who guides')
+    r.on_iap2(H.MSG_UPDATE, H.build_update(1, source=u'Karten', supports=1))
+    r.on_iap2(H.MSG_UPDATE, H.build_update(1, source=u'Karten', supports=1))
+    check(len(r.facts) == 4 and '"Karten"' in r.facts[3] and 'none yet' in r.facts[3], 'another app: counted anew')
+    r.on_iap2(H.MSG_UPDATE, H.build_update(1, source=u'Caf\xe9', supports=1))
+    r.on_iap2(H.MSG_UPDATE, H.build_update(1, source=u'Caf\xe9', supports=1))
+    check(len(r.facts) == 5 and '"Caf?"' in r.facts[4], 'a name that is not ASCII, once: %r' % list(r.facts))
+    check(not [x for x in r.facts if 'Oak' in x or 'Elm' in x or 'Secret' in x], 'no names of places')
+    r.stop()
+
+
 def t_profile():
     import tempfile
     d = tempfile.mkdtemp()
@@ -1186,7 +1211,7 @@ def t_cp_tp():
 
 
 def main():
-    for t in (t_parse, t_kinds, t_distance, t_model, t_encoder, t_profile, t_relay, t_relay_other_sender, t_relay_yield, t_relay_arrival, t_relay_user_clear,
+    for t in (t_parse, t_kinds, t_distance, t_model, t_encoder, t_facts, t_profile, t_relay, t_relay_other_sender, t_relay_yield, t_relay_arrival, t_relay_user_clear,
               t_relay_sink_failures, t_demo, t_extras_encoder, t_relay_extras, t_relay_speed_bar, t_relay_bar_appears, t_road_fallback, t_maneuver_phrase, t_cp_tp,
               t_x6_hook, t_hud_sim_x15):
         try:

@@ -343,7 +343,7 @@ def test_port_pure():
         return P.menu_notice(key, dict(P.parse_config(''), **kw))
     check(note('MUSIC', MUSIC=1) and note('SIRI', SIRI=1) and note('RIDE_OUT') and note('MUSIC') is None
           and note('NAVI_VOICE') is None and note('WARM_AT_BOOT') is None and note('CARPLAY_ON_PLUG', CARPLAY_ON_PLUG=0) is None
-          and note('CARPLAY_ON_PLUG', WARM_AT_BOOT=0)          # the only one on: the boot service had ended
+          and note('CARPLAY_ON_PLUG', WARM_AT_BOOT=0, SIRI=0)          # the only one on: the boot service had ended
           and len(P.RESTART_NOTICE) <= 60 and set([k for k, _ in P.NOT_AT_ONCE]) <= set(P.TOGGLE_KEYS),
           'the restart pop-up: only for what a running session does not take up at once')
     upd = P.update_config_text('# keep\nRIDE_OUT=1 # note\nFOO=bar\n', {'RIDE_OUT': 0, 'WARM_AT_BOOT': 1})
@@ -571,7 +571,7 @@ if sys.argv[1] == 'run':
         open(os.path.join(sd, 'identity_seed.hex'), 'w').write('ab' * 32 + '\n')
         open(os.path.join(sd, 'setup_attempts.txt'), 'a').write('20261213_120000 3939 ok\n')
         open(os.path.join(sd, 'peers.txt'), 'a').write('aa bb 20261213_120000\n')
-ev('start %s' % sys.argv[1])
+ev('start %s, audio %s wheel %s' % (sys.argv[1], os.environ.get('X15_AUDIO'), os.environ.get('X15_WHEEL')))
 u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 u.bind(('127.0.0.1', int(os.environ['X15_KEYS_PORT'])))
 u.settimeout(0.1)
@@ -1269,7 +1269,9 @@ def test_adapter():
     try:
         env = dict(r.env)
         env.update({'G80_HEADLESS': '1', 'G80_APP_DIR': r.app, 'G80_DATA_DIR': r.data, 'G80_WID': '4242',
-                    'CP_ENGINE_CMD': 'bash %s' % os.path.join(r.app, 'bin', 'cp_root.sh')})
+                    # the factory's sudoers has "Defaults env_reset": nothing the launcher set gets through sudo
+                    'G80_AUDIO': '1', 'G80_KEYS': '1',
+                    'CP_ENGINE_CMD': 'env -u G80_AUDIO -u G80_KEYS bash %s' % os.path.join(r.app, 'bin', 'cp_root.sh')})
 
         def child():
             os.dup2(b.fileno(), 3)
@@ -1319,6 +1321,8 @@ def test_adapter():
         check(lines('title Connecting'), 'adapter: Connecting')
         check(lines('want-fg', 10), 'adapter: first picture after a plug-in while out of sight -> want-fg')
         check(lines('title Live'), 'adapter: tile says Live')
+        check(r.wait_event('receiver start run, audio 1 wheel 1'), 'the receiver knows that the launcher shares out sound and buttons, '
+              'though sudo drops its G80_AUDIO and G80_KEYS: %r' % [e for e in r.events() if 'receiver start' in e])
         say('fg')
         check(r.wait_event('viewer resume'), 'adapter fg -> engine -> viewer resume')
         say('key back press')

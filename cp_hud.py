@@ -52,6 +52,7 @@ MSG_MANEUVER = 0x5202      # RouteGuidanceManeuverInformation
 U_COMPONENT, U_STATE, U_MSTATE, U_ROAD, U_DEST = 0, 1, 2, 3, 4
 U_ETA, U_TIME_LEFT, U_DIST_LEFT, U_DIST_LEFT_STR, U_DIST_LEFT_UNITS = 5, 6, 7, 8, 9
 U_DIST_NEXT, U_DIST_NEXT_STR, U_DIST_NEXT_UNITS, U_CURRENT, U_COUNT = 10, 11, 12, 13, 14
+U_SOURCE, U_SUPPORTS = 0x13, 0x14      # SourceName: the app that guides; SourceSupportsRouteGuidance: 1 = it gives the car its guidance
 # RouteGuidanceManeuverInformation parameter ids (spec.rs, route_maneuver)
 M_COMPONENT, M_INDEX, M_DESC, M_TYPE, M_ROAD, M_DIST = 0, 1, 2, 3, 4, 5
 M_DIST_STR, M_DIST_UNITS, M_SIDE, M_JUNCTION, M_ANGLE, M_EXIT_ANGLE = 6, 7, 8, 9, 10, 11
@@ -202,6 +203,10 @@ def parse_update(plist):
             out['dist_next_units'] = _uint(b)
         elif pid == U_CURRENT:
             out['current'] = _u16_list(b)
+        elif pid == U_SOURCE:
+            out['source'] = _utf8(b)
+        elif pid == U_SUPPORTS:
+            out['supports'] = _uint(b)
         elif pid == U_COUNT:
             out['count'] = _uint(b)
     return out
@@ -909,6 +914,8 @@ class Relay(object):
         self.events = collections.deque(maxlen=self.HISTORY)
         self.phone = collections.deque(maxlen=self.HISTORY)
         self.last_phone_at = {}      # msgid -> clock() of the phone's last 0x5201 / 0x5202
+        self.facts = collections.deque(maxlen=100)       # who guides and whether it tells the car (guidance_last.txt); no names of places
+        self.fact = self.t0 = None
         self.user_cleared = None     # Guidance.key() the driver cleared: hidden until the phone's picture changes
         self.user_clears = 0
         self.lock = threading.Lock()
@@ -1081,6 +1088,7 @@ class Relay(object):
                 except Exception as e:
                     d = {'error': repr(e)}
                 self.phone.append((self.clock(), '%04X %s' % (msgid, _brief(d))))
+                self._facts(msgid, d)
             else:
                 self.phone.append((self.clock(), '%s' % (msgid,)))
             self.model.feed(msgid, plist)
@@ -1105,6 +1113,30 @@ class Relay(object):
             if msgid == 'end':
                 self.active_seen = False     # the next session starts clean
                 self.last = {}
+
+    def _facts(self, msgid, d):
+        """Which app guides, whether it says that it gives guidance to a car, the route's state, and whether maneuvers come: an app that
+        gives none (Waze up to 5.24, docs/43 section 8) sends a source and no 0x5202."""
+        new = msgid == MSG_UPDATE and 'source' in d and d['source'] != self.model.update.get('source')
+        if self.fact is None or new:
+            self.fact = {'maneuvers': 0}
+        f = dict(self.fact)
+        for k in ('source', 'supports', 'state'):
+            if k in d and msgid == MSG_UPDATE:
+                f[k] = d[k]
+        if 'source' in f:
+            f['source'] = str(f['source'].encode('ascii', 'replace').decode('ascii'))    # for the log, under Python 2, too
+        f['maneuvers'] = min(1, f['maneuvers'] + (msgid == MSG_MANEUVER))
+        if f == self.fact:
+            return
+        self.fact = f
+        now = self.clock()
+        self.t0 = self.t0 or now
+        text = 'guidance from %s, supports route guidance: %s, route: %s, maneuvers: %s' % (
+            '"%s"' % f['source'] if 'source' in f else 'an app without a name', f.get('supports', 'not said'),
+            ROUTE_STATES.get(f.get('state'), f.get('state', 'not said')), f['maneuvers'] and 'yes' or 'none yet')
+        self.facts.append('%8.2f %s' % (now - self.t0, text))
+        self.log('hud: ' + text)
 
     def _frames(self, g):
         """The frames for <g>; where we have nothing to show, AppNavi's own last frame where we saw one (so
@@ -1468,8 +1500,12 @@ def build_maneuver(index, mtype, road='', dist=None, component=42, desc=''):
 
 
 def build_update(state, current=None, dist_next=None, dist_str=None, units=None, road='', component=42,
-                 dist_left=None, time_left=None):
+                 dist_left=None, time_left=None, source=None, supports=None):
     pl = [(U_COMPONENT, _be(component, 2)), (U_STATE, [state & 0xFF])]
+    if source is not None:
+        pl.append((U_SOURCE, list(bytearray(source.encode('utf-8'))) + [0]))
+    if supports is not None:
+        pl.append((U_SUPPORTS, [supports]))
     if time_left is not None:
         pl.append((U_TIME_LEFT, _be(time_left, 8)))
     if dist_left is not None:

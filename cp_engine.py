@@ -1898,10 +1898,11 @@ class Engine(object):
     def run(self):
         self.load_config()
         self.setup_env()
-        self.log('engine start: pid %d, app %s, wid %s %dx%d, simulate %d, from the %s, chip certificate %s' % (
+        self.log('engine start: pid %d, app %s, wid %s %dx%d, simulate %d, from the %s, chip certificate %s, the launcher shares out: %s' % (
             os.getpid(), self.app_dir, self.wid, self.w, self.h, self.sim,
             'boot RAM stage' if os.environ.get('CP_STAGED') == '1' else 'card',
-            'from the boot read' if 'X15_CHIP_CERT' in self.env else 'read at connect'))
+            'from the boot read' if 'X15_CHIP_CERT' in self.env else 'read at connect',
+            ' '.join([w for w, k in (('sound', 'G80_AUDIO'), ('buttons', 'G80_KEYS')) if os.environ.get(k) == '1']) or 'nothing'))
         signal.signal(signal.SIGTERM, lambda s, f: self.q.put(('quit', 'SIGTERM')))
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)

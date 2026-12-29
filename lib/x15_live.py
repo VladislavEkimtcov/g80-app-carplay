@@ -1103,6 +1103,9 @@ def live15_factory(outdir, store, chip, cert, port):
     if MUSIC is not None:
         MUSIC.pause = rx.music_pause             # the relay is older than the receiver (it asks at iAP2 time)
     siri_start(rx)
+    t = threading.Thread(target=keep_run, args=(rx,))
+    t.daemon = True
+    t.start()
     return rx
 
 
@@ -1301,7 +1304,7 @@ def buttons(hold_ms):
     if s is None:
         return None
     import cp_share
-    return lambda own, up: cp_share.Wheel(s, own, up, hold_ms)
+    return lambda up: cp_share.Wheel(s, up, hold_ms)
 
 
 def music_relay(rx=None):
@@ -1464,16 +1467,82 @@ def siri_set(rx, want):
 
 def siri_stop():
     if SIRI is not None:
-        d = common.env_str('HUD_DUMP', '')
-        SIRI.stop(os.path.join(d, 'siri_last.txt') if d else None)
+        SIRI.stop()
         A.log(SIRI.summary())
+        keep_now()
 
 
 def music_stop():
     if MUSIC is not None:
-        d = common.env_str('HUD_DUMP', '')
-        MUSIC.stop(os.path.join(d, 'music_last.txt') if d else None)
+        MUSIC.stop()
         A.log(MUSIC.summary())
+        keep_now()
+
+
+class Kept(object):
+    """A part's events (times and levels, no sound, no words) in a small file on the card, this session's first, then the earlier
+    ones. Written while the session runs, too: when CarPlay is closed or the car switched off, the launcher leaves us 2 s, and up to 1.11.1
+    the files were written after the helpers had ended, which takes longer: most sessions left nothing."""
+    CAP = 64 * 1024
+
+    def __init__(self, path):
+        self.path, self.head, self.old, self.mark = path, None, b'', None
+        self.lock = threading.Lock()
+
+    def save(self, events):
+        self.lock.acquire()
+        try:
+            for _ in range(5):
+                try:
+                    events = list(events)
+                    break
+                except RuntimeError:                     # a line came in meanwhile
+                    pass
+            if not isinstance(events, list) or not events or (len(events), events[-1]) == self.mark:
+                return
+            if self.head is None:
+                self.head = time.strftime('%Y-%m-%d %H:%M:%S')
+                try:
+                    f = open(self.path, 'rb')
+                    self.old = f.read(self.CAP)
+                    f.close()
+                except (IOError, OSError):
+                    pass
+            new = ('---- %s\n%s\n' % (self.head, '\n'.join(events))).encode('utf-8', 'replace')
+            f = open(self.path + '.new', 'wb')
+            f.write((new + self.old)[:self.CAP].rsplit(b'\n', 1)[0] + b'\n')
+            f.flush()
+            os.fsync(f.fileno())
+            f.close()
+            os.rename(self.path + '.new', self.path)
+            self.mark = (len(events), events[-1])
+        except Exception as e:                           # a full or pulled card never stops the session
+            A.log('%s: not written: %r' % (self.path, e))
+        finally:
+            self.lock.release()
+
+
+KEPT = {}
+KEEP_S = 60.0                # so much of a session is lost at most when the power goes
+
+
+def keep_now():
+    d = common.env_str('HUD_DUMP', '')
+    for name, part in (('siri', SIRI), ('music', MUSIC), ('guidance', HUD_RELAY)):
+        if d and part is not None:
+            path = os.path.join(d, name + '_last.txt')
+            KEPT.setdefault(path, Kept(path)).save(part.facts if name == 'guidance' else part.events)
+
+
+def keep_run(rx):
+    """Every minute, and at once when the session is to end, before anything is closed."""
+    at = time.time() + KEEP_S
+    while not (rx.quit or rx.exiting):
+        time.sleep(0.1)
+        if time.time() >= at:
+            keep_now()
+            at = time.time() + KEEP_S
+    keep_now()
 
 
 def hud_sim(relay, stop):
@@ -1532,6 +1601,8 @@ def sim(outdir, seconds, simdir, die_after=None):
         th = threading.Thread(target=hud_sim, args=(relay, lambda: ph.quit or rx.quit))
         th.daemon = True
         th.start()
+    music_relay(rx)                      # as with a phone: the sound and the buttons are asked for (share_emulator_e2e.sh)
+    siri_start(rx)
     try:
         ph.run()
     except Exception:

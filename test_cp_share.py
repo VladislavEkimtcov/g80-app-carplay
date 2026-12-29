@@ -333,8 +333,11 @@ def t_link():
 
 # ------------------------------------------------------------------ the service's side
 class Slog(object):
+    def __init__(self):
+        self.got = []
+
     def add(self, s):
-        pass
+        self.got.append(s)
 
 
 def t_bridge():
@@ -343,7 +346,8 @@ def t_bridge():
     try:
         a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         chan = SV.Chan(a)
-        chan.side = B = SV.AudioBridge(lambda s: sent.append(s), Slog(), path)
+        slog = Slog()
+        chan.side = B = SV.AudioBridge(lambda s: sent.append(s), slog, path)
         check(os.stat(path).st_mode & 0o77 == 0, 'only for this user and root')
 
         def turn(n=3):
@@ -401,6 +405,29 @@ def t_bridge():
         check(new() == ['keys off'] and not B.keys, 'the receiver ended: the buttons are the car\'s at once')
         b.sendall(b'keys ready\naudio key next 0\n'); turn()
         check(new() == [], 'nobody there: nothing to say')
+        # what the car leaves in service.log: who has the music, whether the buttons are ours, each press; not each question
+        del slog.got[:]
+        link.try_at = -1e9
+        link.step(0); turn()
+        for x in ('audio want music driver', 'keys on 500', 'keys on 500', 'keys voice 1', 'keys voice 1', 'keys siri 0'):
+            link.send(x)
+        turn()
+        b.sendall(b'audio no music voice\n'); turn()
+        link.send('audio want music driver'); turn()
+        b.sendall(b'audio no music voice\nkeys ready\nkeys pre\nkeys hold\nkeys up\nkeys lost\nkeys ready\naudio yes music\n'
+                  b'audio key next 1\naudio key next 0\naudio key next 1\n'); turn()
+        B.held['voice'] = True
+        b.sendall(b'keys no busy\n'); turn()
+        check(B.held['voice'], 'a "no" about the buttons is none about the voice')
+        B.held['voice'] = False
+        link.send('audio done music end'); turn()
+        check(slog.got[1:] == ['music: want music driver', 'wheel: on', 'voice button held: ours', 'music: no music voice', 'wheel: ready',
+                               'press: hold', 'wheel: lost', 'wheel: ready', 'music: yes music', 'press: SEEK next', 'press: SEEK next',
+                               'wheel: no busy', 'music: done music end'], 'service.log: %r' % slog.got)
+        for _ in range(B.LINES + 50):
+            B.tell('press', 'tap')
+        check(len(slog.got) <= B.LINES + 1 and 'the last' in slog.got[-1], 'and not without an end: %d' % len(slog.got))
+        link.sock.close(); link.sock = None; turn(); new()
         chan.eof = False
         t = time.time()
         b.sendall(b'audio go\n')
@@ -424,7 +451,7 @@ def t_seek():
 
 
 def t_wheel():
-    """Siri's buttons: the launcher's, or our own helper."""
+    """Siri's buttons are the launcher's: wanted once, asked for until they are there, whatever starts first."""
     clock, sent, up, link = Clock(), [], [], [True]
 
     def send(line):
@@ -436,48 +463,57 @@ def t_wheel():
         o = sent[:]
         del sent[:]
         return o
-    own = Dumb()
-    w = H.Wheel(H.Share(send), own, up.append, 400, clock)
+
+    def later(s):
+        clock.t += s
+        w.tick()
+    w = H.Wheel(H.Share(send), up.append, 400, clock)
     check(not w.alive() and not w.put('voice 1'), 'not started')
-    check(w.start() and w.alive() and new() == ['keys on 400'] and not own.up, 'the launcher is asked')
-    w.answer('ready')
-    check(up == ['ready'], 'ready')
-    for x in ('voice 1', 'siri 0', 'media 1', 'call 1', 'hb'):
+    w.answer('hold'); later(9); w.on_link(True)
+    check(up == [] and new() == [], 'nobody wants them')
+    check(w.start() and w.alive() and new() == ['keys on 400'], 'the launcher is asked')
+    later(4)
+    check(new() == [], 'waits')
+    later(2)
+    check(new() == ['keys on 400'], 'no answer: asked again')
+    w.answer('ready'); w.answer('ready')
+    later(60)
+    check(up == ['ready'] and new() == [], 'ready, said once')
+    for x in ('voice 1', 'siri 0', 'media 1', 'call 1'):
         check(w.put(x), x)
     check(new() == ['keys voice 1', 'keys siri 0', 'keys call 1'], 'told, but not whose SEEK is')
     for x in ('pre', 'hold', 'up', 'call 1'):
         w.answer(x)
     check(up[1:] == ['pre', 'hold', 'up', 'call 1'], 'its words come through')
     del up[:]
-    check(w.put('quit') and not w.alive() and new() == ['keys off'] and up == ['gone'], 'given back')
-    w.answer('hold')
-    check(up == ['gone'], 'a late word is dropped')
+    w.answer('lost'); w.answer('lost')
+    check(up == ['lost'] and w.alive(), 'the launcher\'s helper ended')
+    w.answer('ready')
+    check(up == ['lost', 'ready'] and new() == [], 'and is back')
     del up[:]
-    w.start(); w.answer('ready'); new()
     link[0] = False
     w.on_link(False)
-    check(up == ['ready', 'gone'] and not w.alive(), 'the service is gone')
-    check(w.start() and own.up and w.put('media 1') and own.got == ['media 1'], 'then our own helper, which is told whose SEEK is')
-    own.close(); own.got = []
+    check(up == ['lost'] and w.alive() and w.put('voice 1'), 'the service, or the whole launcher, is gone: still wanted')
+    later(30)
     link[0] = True
     w.on_link(True)
-    del up[:]
-    check(not w.alive() and w.start() and new() == ['keys on 400'], 'and the launcher again')
-    w.answer('no device')
-    check(own.up and w.alive() and w.mode == 'own' and up == [], 'refused: our own, at once')
+    check(new() == ['keys on 400'], 'it is back: asked at once')
+    w.answer('no busy')
+    check(up == ['lost'], 'refused')
+    later(6)
+    check(new() == ['keys on 400'], 'and asked again')
     w.answer('ready')
-    check(up == [], 'not mixed up')
-    own.close()
-    check(w.start() and own.up and new() == [], 'not asked again and again')
-    own.close(); w.on_link(True); w.start()
-    clock.t += 9; w.tick()
-    check(w.mode == 'asked', 'waits')
-    clock.t += 2; w.tick()
-    check(w.mode == 'own' and new() == ['keys on 400', 'keys off'], 'no answer: our own')
+    del up[:]
+    check(w.put('quit') and not w.alive() and new() == ['keys off'] and up == ['gone'], 'given back')
+    w.answer('hold'); later(9); w.on_link(False); w.on_link(True)
+    check(up == ['gone'] and new() == [], 'a late word is dropped')
+    link[0] = False
+    check(w.start() and w.alive() and new() == [], 'started before the service is there')
+    link[0] = True
+    w.on_link(True)
+    check(new() == ['keys on 400'], 'asked when it is')
     w.close()
-    check(not own.up and not w.alive() and new() == [], 'closed')
-    w.on_link(True); w.start(); new(); w.close()
-    check(new() == ['keys off'], 'closed while the launcher has them')
+    check(not w.alive() and new() == ['keys off'], 'closed')
 
 
 def t_who():

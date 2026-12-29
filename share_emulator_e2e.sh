@@ -4,6 +4,9 @@
 #   (cd ../g80-platform; G80_E2E_APPS="carplay surround" tests/emulator_e2e.sh --keep E3)
 #   (cd ../g80-app-surround; tests/emulator_apps.sh menu)
 #   G80_INSTANCE=1 ./share_emulator_e2e.sh
+# With G80X8_REPORT=<a phone capture's folder> (as build.sh's G80_CARPLAY_SIM=1) it also runs CarPlay with the simulated phone the way the
+# car does: from its tile, through sudo, to the receiver. The parts below start the receiver's halves by themselves, which hid until
+# 1.12.0 that sudo drops what the launcher says (spec 80 section 4.1). The capture is not in this repository.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 export G80_PLATFORM="${G80_PLATFORM:-$here/../g80-platform}"
@@ -43,16 +46,47 @@ grep -q 'PLAYS True' "$t/die" || { bad "no music before it"; tail -20 "$t/die"; 
 gx "$SRC" | grep -q ' 61 ' && bad "the source is still CarPlay's" || ok "the car's own source is back"
 key ccp_push; sleep 4; gx "$SRC" | grep -q ' 61 ' && ok "and Surround gets the sound when asked" || bad "no music: $(gx "$SRC")"
 "$emu" push "$G80_PLATFORM/tests/keys_e2e_guest.py" /tmp/keys_e2e_guest.py >/dev/null
-for x in on off; do     # the launcher's "SEEK controls app music" (1.18.0, off by default): it starts again for it, and Surround's service with it
+for x in on off; do     # the launcher's "SEEK controls app music": it starts again for it, and Surround's service with it
     echo "== the wheel's buttons, SEEK controls app music $x, Surround playing"
     part=wheel; [ $x = off ] && part=wheel_off
     gx "python /tmp/keys_e2e_guest.py set $x" 150 | grep -q "PASS the setting is $x" && ok "the setting is $x" || bad "the setting: $(gx "tail -5 $LL")"
     for _ in $(seq 15); do sleep 2; gx "$SRC" | grep -q ' 61 ' && gx 'pgrep aplay' | grep -q . && break
         gx "python -c \"import socket; s = socket.socket(socket.AF_UNIX); s.connect('/tmp/g80surround.sock'); s.sendall('resume\\n')\""; done
     gx "$SRC" | grep -q ' 61 ' || bad "Surround does not play: $(gx "$SRC")"; sleep 2
-    "$emu" exec "python /tmp/share/share_e2e_guest.py $part" 150 | tr -d '\r' | tee "$t/$part"
+    "$emu" exec "python /tmp/share/share_e2e_guest.py $part" 300 | tr -d '\r' | tee "$t/$part"
     grep -q 'RESULT .* 0 failed' "$t/$part" || BAD=$((BAD + 1))
 done
+if [ -n "${G80X8_REPORT:-}" ]; then
+    echo "== CarPlay from its tile, a simulated phone"
+    A=/navi/g80apps/carplay; D=/navi/Documents/carplay;
+    G80_CARPLAY_SIM=1 "$here/build.sh" target > "$t/b.log" 2>&1 || { bad "the build with the simulated phone"; tail -3 "$t/b.log"; }
+    (cd "$here/build/carplay/data" && COPYFILE_DISABLE=1 tar --format ustar -cf "$t/sim.tar" sim)
+    "$here/build.sh" target >/dev/null 2>&1; [ -d "$here/build/carplay/data/sim" ] && bad "the simulated phone stays in build/"
+    python3 -c "import sys, zlib; open(sys.argv[2], 'wb').write(zlib.compress(open(sys.argv[1], 'rb').read(), 9))" "$t/sim.tar" "$t/sim.z"
+    "$emu" push "$t/sim.z" /tmp/sim.z >/dev/null
+    gx "mount -o remount,rw /navi; cd $A/data && python -c \"import zlib;open('/navi/sim.tar','wb').write(zlib.decompress(open('/tmp/sim.z','rb').read()))\" && tar xf /navi/sim.tar; rm -f /navi/sim.tar /tmp/sim.z
+        mkdir -p $D; cp $D/config.txt $D/config.e2e 2>/dev/null; printf 'SIMULATE=1\nMUSIC=1\n' > $D/config.txt; rm -f $D/siri_last.txt $D/music_last.txt $D/guidance_last.txt; sync" 60
+    s0=$(gx "wc -l < $D/service.log" | tr -dc 0-9); c0=$(gx "wc -l < $D/carplay.log" | tr -dc 0-9); l0=$(gx "wc -l < $LL" | tr -dc 0-9)
+    n=$(gx "grep scan: $LL | tail -1" | sed 's/.*apps (\(.*\) ).*/\1/' | tr ' ' '\n' | grep -v '^$' | grep -n -x carplay | cut -d: -f1)
+    jog() { curl -s -XPOST "$W/api/jog" -d "{\"dial\":\"ccp\",\"steps\":$1}" >/dev/null; sleep 1.5; }
+    touch_at() { curl -s -XPOST "$W/api/touch" -d "{\"x\":$1,\"y\":$2,\"action\":\"$3\"}" >/dev/null; sleep 0.12; }
+    for _ in 1 2 3; do key ccp_home; sleep 3; touch_at 365 240 down; touch_at 365 240 up; sleep 4; jog -12; sleep 2; [ "${n:-1}" -gt 1 ] && jog $((n - 1)); key ccp_push; sleep 5
+        gx "tail -n +$((${c0:-0} + 1)) $D/carplay.log" | grep -q 'engine start' && break; key ccp_back; sleep 1; done
+    sleep 25; gx "tail -n +$((${s0:-0} + 1)) $D/service.log" > "$t/slog"; gx "tail -n +$((${c0:-0} + 1)) $D/carplay.log" > "$t/clog"
+    grep -q 'engine start.*shares out: sound buttons' "$t/clog" && ok "the engine knows what the launcher shares out" || bad "engine start: $(grep 'engine start' "$t/clog")"
+    grep -q 'audio: the receiver asks through this service' "$t/slog" && ok "the receiver asks the launcher" || { bad "it does not"; cat "$t/slog"; tail -20 "$t/clog"; }
+    grep -q 'wheel: ready' "$t/slog" && ok "the launcher holds the buttons for it" || { bad "no buttons"; cat "$t/slog"; }
+    grep -q 'voice button held: ours' "$t/slog" && ok "a held voice button is Siri's, with SIRI's default" || bad "the voice button is not ours"
+    key ccp_home; sleep 3
+    "$emu" exec 'python -c "
+import sys, time; sys.path.insert(0, \"/tmp/share\"); import siri_e2e_guest as G
+b = G.Buttons(); time.sleep(8); b.hold(1.6); time.sleep(3)"' 60 >/dev/null 2>&1
+    gx "tail -n +$((${s0:-0} + 1)) $D/service.log" | grep -q 'press: hold' && ok "held on the car's home screen: it comes to CarPlay" || bad "the hold did not come"
+    gx "pkill -TERM -f bin/cp_app.py; sleep 5; cat $D/siri_last.txt" > "$t/siri"
+    grep -q 'button: hold\|keys: hold\|hold' "$t/siri" && ok "siri_last.txt has it, after CarPlay was closed" || { bad "siri_last.txt"; cat "$t/siri"; }
+    gx "cat $D/guidance_last.txt" 
+    gx "rm -rf $A/data/sim $D/config.txt; mv $D/config.e2e $D/config.txt 2>/dev/null; sync; mount -o remount,ro /navi"
+fi
 n=$(gx 'pgrep -f lib/cp_warm.py | wc -l' | tr -dc 0-9); [ "${n:-9}" -le 1 ] && ok "the killed launchers left no video warmer of CarPlay's behind ($n runs)" || bad "$n video warmers run"
 gx "tail -n +$((n0 + 1)) $LL | grep -E 'audio:| keys: '"
 echo "RESULT $BAD failed"; [ $BAD = 0 ]

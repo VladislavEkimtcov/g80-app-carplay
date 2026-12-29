@@ -1,8 +1,7 @@
 # 56. CarPlay Siri, calls and voice apps in the car
 
-Status (Siri 1.5.0, calls and echo canceller 1.7.0): off by default, proven in the emulator. **On the car 2026-12-23 (1.7.1):**
-holding the button opened Siri, and talking to it worked; SiriusXM did not come back after it
-([54](54_carplay_audio_mic_probe_card.md) §10; not fixed yet). Calls and voice apps not tried there. How it is built:
+Status (1.12.0): on by default. **On the car, 1.7.1 to 1.10.0:** holding the button opened Siri, and talking to it worked; calls worked. **1.11.0, 2026-12-28:** the hold
+brought up the car's own Siri, because CarPlay and the launcher both wanted the button device (§3.1); fixed in 1.12.0, not yet tried in a car. How it is built:
 `specs/80_carplay.md` section 12. **[M]** measured on a car or read in the factory's own code, **[R]** from another receiver's
 source (facts only, our own code), **[I]** inferred.
 
@@ -40,10 +39,17 @@ The wheel's keys, from the factory's own table of keysyms (F1 to F7) [S]: 59 voi
 64 SEEK next, 65 SEEK previous; in the emulator the real UISM takes 63 and 64 as such. The voice button: KEY 59, with a KEY 76
 pulse about 0.95 s into a hold. The factory acts on 59 **down**, so a press has to be held back until it is known to be short ([54](54_carplay_audio_mic_probe_card.md) §5).
 
+### 3.1 Who holds it (1.12.0)
+
+One process can hold the button device (`EVIOCGRAB`); the second one gets "device busy". Since launcher 1.13.0 the launcher's helper may hold it, and CarPlay is meant to ask the launcher.
+`G80_KEYS=1` tells CarPlay so, but the engine is started with the factory's `sudo`, whose `/etc/sudoers` has `env_reset` [S]: the word was lost. CarPlay started its own `cpkeys`,
+which the launcher's helper had locked out, and a held button was the car's: Bluetooth Siri. The same loss took away `G80_AUDIO`, so SEEK did not know of CarPlay's sound. Now
+the words go through `sudo` as an argument (spec 80 §4.1), and there is no second taker beside the launcher.
+
 ## 4. As built
 
-MENU > `Siri on voice button`. Hold (0.5 s) = CarPlay's Siri; press = the car's own voice command. `lib/cpkeys.c` decides,
-`lib/cpsiri.c` carries the sound, `cp_siri.py` runs both, `cp_snd.py` opens the channel.
+MENU > `Siri on voice button`. Hold (0.5 s) = CarPlay's Siri; press = the car's own voice command. The launcher's `keydev.c` decides
+(`lib/cpkeys.c` where the launcher has none), `lib/cpsiri.c` carries the sound, `cp_siri.py` runs both, `cp_snd.py` opens the channel.
 
 | Checked in the emulator (real Xorg, UISM, AppVR, MICOM manager; 14 of 14) | Result |
 |---|---|
@@ -59,7 +65,8 @@ The iPhone, the microphone and `/dev/gpio_ctl` were stand-ins or left out.
 
 ## 5. What a car has to show
 
-After one try `Documents/carplay/siri_last.txt` holds the answers (events, times, levels, no sound), in this order:
+After one try `Documents/carplay/service.log` says who had the button: `wheel: ready`, `voice button held: ours`, then `press: hold` for each hold. No `wheel: on` at all: CarPlay did not
+know of the launcher (`engine start` in `carplay.log` says what it shares out). `siri_last.txt` holds the rest (events, times, levels, no sound), in this order:
 
 1. `button: ready`: the grab works with the car's own buttons.
 2. After a hold: `ask -> open`. `the phone opened no Siri stream` means `requestSiri` is not taken in this form.

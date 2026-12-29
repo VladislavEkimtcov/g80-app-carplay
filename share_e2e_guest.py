@@ -5,9 +5,8 @@ are the real ones, the iPhone and the microphone stand-ins. Speech goes to ALSA'
 output, and Surround keeps it open. Guest root, Python 2.6.
 
     share_e2e_guest.py [live | die | wheel | wheel_off]     live: music until Surround takes the sound; die: music, then killed;
-                                                wheel: SEEK and the voice button, with Surround playing, the launcher's
-                                                "SEEK controls app music" (1.18.0) on; wheel_off: it is off, so our own cpkeys
-                                                must get the car's button device"""
+                                                wheel: SEEK and the voice button, with Surround playing and the launcher's
+                                                "SEEK controls app music" on; the launcher and its helper killed; wheel_off: it is off"""
 import os
 import sys
 import threading
@@ -41,8 +40,8 @@ class World(A.World):
                         speech=self.m.speech, log=self.say, outdir=HERE, on=siri, sound=True, mic_status=None, clock_ioctl=0,
                         player=null, recorder='exec %s %s mic' % (sys.executable, os.path.join(HERE, 'siri_e2e_guest.py')),
                         extra=lambda: {'media': int(self.m.holds()), 'call': 0},
-                        press=self.share.press,      # our own cpkeys' SEEK, as x15_live.py passes rx.wheel
-                        wheel=lambda own, up: H.Wheel(self.share, own, up))
+                        press=self.share.press,
+                        wheel=lambda up: H.Wheel(self.share, up))
         for x in (self.m, self.s):
             H.attach(self.share, x)
 
@@ -118,63 +117,34 @@ def main():
     return 1 if G.RES[1] else 0
 
 
-def wheel():
-    """The wheel's buttons through the launcher (1.13.0): Surround plays, then the phone."""
+def wheel(seek):
+    """The wheel's buttons, which the launcher holds for CarPlay, with Surround playing: Siri's whatever "SEEK controls app
+    music" says, and also after the launcher's helper and the launcher itself were killed."""
     b = G.Buttons()
     time.sleep(4)
     G.WANT = A.re.compile(r' KEY P\[F\d\]')
     t = G.Tail()
     w = World(siri=True)
-    check(until(lambda: w.s.taken, 30) and w.s.keys.mode == 'on', 'the launcher holds the buttons for CarPlay: %r' % w.s.keys.mode)
+    k = w.s.keys
+
+    def siri(what):
+        del w.asked[:]
+        t.new(0)
+        b.hold(1.6)
+        time.sleep(0.5)
+        got = t.new(0.5)
+        check(w.asked[:3] == [1, 2, 3] and got == [], '%s: the voice button held is Siri\'s, the car sees nothing: %r %r' % (what, w.asked, got))
+        time.sleep(7)
+    check(until(lambda: w.s.taken and k.have, 30), 'the launcher holds the buttons for CarPlay')
     time.sleep(1.5)
     t.new(0)
     b.press(A.SEEK_NEXT)
     got = t.new(1)
-    check(got == [] and w.pressed == [], 'SEEK with Surround\'s music: not the car\'s, not the phone\'s: %r %r' % (got, w.pressed))
-    b.hold(1.6)
-    time.sleep(0.5)
-    check(w.asked[:3] == [1, 2, 3] and t.new(0.5) == [], 'the voice button held is Siri\'s: %r' % w.asked)
-    time.sleep(7)
-    w.who = 'driver'
-    w.music()
-    check(until(lambda: w.m.holds(), 10), 'the phone\'s music')
-    time.sleep(2)
-    w.pressed[:] = []
-    t.new(0)
-    b.press(A.SEEK_NEXT)
-    got = t.new(1)
-    check(w.pressed == [('next', True), ('next', False)] and got == [], 'SEEK is the phone\'s: %r %r' % (w.pressed, got))
-    w.quiet()
-    w.m.set(False)
-    time.sleep(3)
-    t.new(0)
-    b.press(A.SEEK_NEXT)
-    got = t.new(1)
-    check(A.has(got, 'KEY P[F6]') == 1 and len(w.pressed) == 2, 'nobody\'s music: the car\'s: %r' % got)
-    w.s.stop()
-    w.m.stop()
-    b.press(A.SEEK_NEXT)
-    got = t.new(1)
-    check(A.has(got, 'KEY P[F6]') == 1, 'and after CarPlay ended: %r' % got)
-    out('RESULT %d passed, %d failed' % tuple(G.RES))
-
-
-def wheel_off():
-    """Both of the launcher's settings off, as a new unit has them: "keys no off", and lib/cpkeys does it all, as in 1.10.0."""
-    b = G.Buttons()
-    time.sleep(4)
-    G.WANT = A.re.compile(r' KEY P\[F\d\]')
-    t = G.Tail()
-    w = World(siri=True)
-    check(until(lambda: w.s.taken, 30) and w.s.keys.mode == 'own' and has(w.log, 'no off: our own helper') == 1 and G.stand_ins() == 1,
-          'the launcher says no off, our own helper has the buttons: %r, %d stand-in' % (w.s.keys.mode, G.stand_ins()))
-    time.sleep(1.5)
-    t.new(0)
-    b.hold(1.6)
-    time.sleep(0.5)
-    got = t.new(0.5)
-    check(w.asked[:3] == [1, 2, 3] and got == [], 'the voice button held is Siri\'s: %r %r' % (w.asked, got))
-    time.sleep(7)
+    if seek:
+        check(got == [] and w.pressed == [], 'SEEK with Surround\'s music: not the car\'s, not the phone\'s: %r %r' % (got, w.pressed))
+    else:
+        check(has(got, 'KEY P[F6]') == 1 and w.pressed == [], 'SEEK is the car\'s: %r %r' % (got, w.pressed))
+    siri('first')
     del w.asked[:]
     t.new(0)
     b.press(59)
@@ -191,21 +161,50 @@ def wheel_off():
     t.new(0)
     b.press(A.SEEK_NEXT)
     got = t.new(1)
-    check(w.pressed == [('next', True), ('next', False)] and got == [], 'SEEK is the phone\'s: %r %r' % (w.pressed, got))
+    if seek:
+        check(w.pressed == [('next', True), ('next', False)] and got == [], 'SEEK is the phone\'s: %r %r' % (w.pressed, got))
+    else:
+        check(w.pressed == [] and has(got, 'KEY P[F6]') == 1, 'SEEK is the car\'s, as the switch says: %r %r' % (w.pressed, got))
     w.quiet()
     w.m.set(False)
     time.sleep(3)
-    t.new(0)
-    b.press(A.SEEK_NEXT)
-    got = t.new(1)
-    check(has(got, 'KEY P[F6]') == 1 and len(w.pressed) == 2, 'not our music: the car\'s: %r' % got)
+    if seek:
+        for name in ('--keys', None):                # the helper, then the launcher with it
+            old = pids('--keys')
+            for x in old if name else pids(None):
+                os.kill(x, 9)
+            check(until(lambda: not k.have, 10), '%s killed: CarPlay hears of it' % (name or 'the launcher'))
+            t.new(0)
+            b.press(59)
+            got = t.new(3)
+            check(has(got, 'KEY P[F1]') == 1, 'the voice button is the car\'s meanwhile, or pressed as ever: %r' % got)
+            b.press(82)
+            check(until(lambda: k.have and pids('--keys') not in ([], old), 60), 'and has them again by itself')
+            check(until(lambda: w.s.taken and not w.s.passing, 40), 'Siri has the button')
+            time.sleep(2)
+            siri('after it')
     w.s.stop()
     w.m.stop()
-    check(until(lambda: G.stand_ins() == 0, 3), 'the end gives the buttons back')
-    b.press(A.SEEK_NEXT)
+    time.sleep(1)
+    t.new(0)
+    b.hold(1.6)
     got = t.new(1)
-    check(has(got, 'KEY P[F6]') == 1, 'and they work: %r' % got)
+    check(has(got, 'KEY P[F1]') == 1, 'CarPlay ended: the held voice button is the car\'s: %r' % got)
+    b.press(82)
     out('RESULT %d passed, %d failed' % tuple(G.RES))
+
+
+def pids(word):
+    """The launcher's (None), or its helper's (--keys)."""
+    got = []
+    for p in os.listdir('/proc'):
+        try:
+            c = p.isdigit() and open('/proc/%s/cmdline' % p).read().split('\0') or ['']
+        except (IOError, OSError):
+            continue
+        if os.path.basename(c[0]) == 'g80launcher' and ('--keys' in c) == (word is not None):
+            got.append(int(p))
+    return got
 
 
 def live(die):
@@ -231,8 +230,8 @@ if __name__ == '__main__':
     if sys.argv[1:2] in (['live'], ['die']):
         live(sys.argv[1] == 'die')
     elif sys.argv[1:2] == ['wheel']:
-        wheel()
+        wheel(True)
     elif sys.argv[1:2] == ['wheel_off']:
-        wheel_off()
+        wheel(False)
     else:
         sys.exit(main())

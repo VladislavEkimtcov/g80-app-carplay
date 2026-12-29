@@ -7,8 +7,8 @@ buttons for CarPlay (spec 80 section 12).
                                           Siri --> cp_snd.py (meego) --> MICOM 0x0112 01: the car's voice channel
     CALL, END --> lib/cpkeys --> Siri --> the receiver (iAP2 call control)
 
-With launcher 1.13.0 it is the launcher that holds the buttons (cp_share.Wheel in the place of lib/cpkeys), and SEEK comes from it
-while our music is the car's source; lib/cpkeys does both for an older one.
+With launcher 1.13.0 (G80_KEYS=1) it is the launcher that holds the buttons (cp_share.Wheel in the place of lib/cpkeys), and SEEK
+comes from it while our music is the car's source. lib/cpkeys is only for a start without that launcher: one process can hold the device.
 
 Everything here runs only while a CarPlay session is live. The sound path is there with "Enable audio relay" or "Siri
 on voice button" (`sound`), the voice button's hold only with the second (`on`). The buttons go back to the car when
@@ -401,7 +401,9 @@ class Siri(object):
                     self.ask(UP)
             elif line == 'tap':
                 self.count['taps'] += 1
-            elif line == 'gone' or line.startswith('error'):
+            elif line in ('gone', 'lost') or line.startswith('error'):
+                if self.held:
+                    self.ask(UP)                 # nobody will tell of the release
                 self.taken = self.held = False
                 if line == 'gone' and self.live:
                     self.key_at = self.clock() + self.KEY_WAIT[min(self.key_fails, len(self.KEY_WAIT) - 1)]
@@ -504,6 +506,9 @@ class Siri(object):
                 own = [x for x in self.sent if x[0] == (1 if val else 0)]
                 if own:
                     self.sent.remove(own[0])
+                    if not val:                  # closed is closed, whoever opened it: else the buttons stay the car's
+                        self.car_open.pop(ch, None)
+                        self.busy.discard(ch)
                     continue
             if val:
                 self.car_open[ch] = now
@@ -623,8 +628,8 @@ class Siri(object):
 def make(cpsiri, cpkeys, ask, ready, speech=None, log=None, hold_ms=500, duplex=0, outdir=None, snd_cmd=None,
          keys_cmd=None, player=None, recorder=None, mic_status=MIC_STATUS, clock_ioctl=1, source=None, on=True, sound=None,
          extra=None, press=None, level=0, wheel=None):
-    """Siri with its real helpers and a timer thread; None when it cannot work here. wheel(own, on_line): what to use for
-    the buttons instead of cpkeys (own)."""
+    """Siri with its real helpers and a timer thread; None when it cannot work here. wheel(on_line): what to use for
+    the buttons instead of cpkeys."""
     log = log or (lambda s: None)
     cmd = snd_cmd or cp_music.snd_command()
     if cmd is None or not cpsiri or not os.path.exists(cpsiri):
@@ -637,7 +642,7 @@ def make(cpsiri, cpkeys, ask, ready, speech=None, log=None, hold_ms=500, duplex=
     keys = LineProc('cpkeys', keys_cmd or [cpkeys, '--hold-ms', str(hold_ms)], None, lambda s: box[0].on_keys(s), log,
                     err('cpkeys.err'))
     if wheel is not None:
-        keys = wheel(keys, lambda s: box[0].on_keys(s))
+        keys = wheel(lambda s: box[0].on_keys(s))
     args = [cpsiri, '--player', player or PLAYER % 'plughw:0,0', '--recorder', recorder or RECORDER % 'hw:1,0,3',
             '--clock', str(clock_ioctl), '--duplex', str(duplex)]
     if mic_status:

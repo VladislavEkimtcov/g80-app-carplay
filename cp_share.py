@@ -326,16 +326,15 @@ class SndGate(object):
 
 
 class Wheel(object):
-    """The voice button, CALL and END through the launcher, which alone holds the car's button device (its keys.c). LineProc-like,
-    with the words of lib/cpkeys.c. own: that helper's LineProc; it is used when the launcher says no or cannot be
-    reached. on_line: Siri's."""
-    ANSWER_S = 10.0                      # the launcher's helper needs up to 1.5 s to take the buttons
+    """The voice button, CALL and END through the launcher, which alone holds the car's button device (its keys.c, spec 30 section
+    12). LineProc-like, with the words of lib/cpkeys.c. The wish stands from start() to put('quit') or close(): asked again until the
+    launcher says "ready", whatever starts first or starts anew (the launcher, its helper, the service). on_line: Siri's."""
+    AGAIN_S = 5.0
 
-    def __init__(self, share, own, on_line, hold_ms=500, clock=time.time):
-        self.share, self.own, self.on_line, self.hold_ms, self.clock = share, own, on_line, hold_ms, clock
-        self.mode = None                 # None, asked, on (the launcher's), own
+    def __init__(self, share, on_line, hold_ms=500, clock=time.time):
+        self.share, self.on_line, self.hold_ms, self.clock = share, on_line, hold_ms, clock
+        self.wanted = self.have = False  # have: the launcher holds the buttons for us
         self.at = 0.0
-        self.refused = False
         share.wheel = self
 
     def _send(self, line):
@@ -345,62 +344,61 @@ class Wheel(object):
         finally:
             self.share.lock.release()
 
+    def _ask(self):
+        self.at = self.clock()
+        self._send('on %d' % self.hold_ms)
+
     def start(self):
-        if not self.refused and self._send('on %d' % self.hold_ms):
-            self.mode, self.at = 'asked', self.clock()
-            return True
-        self.mode = 'own'
-        return self.own.start()
+        self.wanted, self.have = True, False
+        self._ask()
+        return True
 
     def alive(self):
-        return self.own.alive() if self.mode == 'own' else self.mode is not None
+        return self.wanted
 
     def put(self, line):
-        if self.mode == 'own':
-            return self.own.put(line)
-        if self.mode is None:
+        if not self.wanted:
             return False
         if line == 'quit':
-            self._send('off')
-            self.mode = None
+            self.close()
             self.on_line('gone')
-            return True
-        if line.split()[0] in ('media', 'hb'):   # the launcher knows whose SEEK is
-            return True
-        return self._send(line)
+        elif line.split()[0] != 'media':         # the launcher knows whose SEEK is
+            self._send(line)                     # not heard now: Siri says it all again every second
+        return True
 
-    def close(self, wait=4.0):
-        if self.mode in ('asked', 'on'):
+    def close(self, wait=0):
+        if self.wanted:
+            self.wanted = self.have = False
             self._send('off')
-        self.mode = None
-        self.own.close(wait)
 
     # -- from the link's thread, without Share's lock
+    def _lost(self, why):
+        had, self.have = self.have, False
+        self.share.log('wheel: the buttons are the car\'s: %s' % why)
+        if had:
+            self.on_line('lost')
+
     def answer(self, line):
-        if self.mode not in ('asked', 'on'):
+        if not self.wanted:
             return
-        if line.startswith('no'):
-            self.share.log('wheel: the launcher: %s: our own helper' % line)
-            self.refused = True
-            self.mode = 'own'
-            if not self.own.start():
-                self.on_line('gone')
+        if line == 'lost' or line.startswith('no'):
+            self._lost(line)
             return
         if line == 'ready':
-            self.mode = 'on'
+            if self.have:
+                return
+            self.have = True
         self.on_line(line)
 
     def on_link(self, up):
-        if up:
-            self.refused = False
-        elif self.mode in ('asked', 'on'):
-            self.mode = None
-            self.on_line('gone')
+        if self.wanted and up:
+            self._ask()
+        elif self.wanted:
+            self._lost('no way to the launcher')
 
     def tick(self):
-        if self.mode == 'asked' and self.clock() - self.at > self.ANSWER_S:
-            self._send('off')
-            self.answer('no answer')
+        if self.wanted and not self.have and self.clock() - self.at >= self.AGAIN_S:
+            self._ask()
 
 
 def attach(share, part):

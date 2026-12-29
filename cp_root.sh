@@ -1,7 +1,8 @@
 #!/bin/bash
 # CarPlay app root helper (apps/specs/80_carplay.md section 4.1).
 #
-#   cp_root.sh g80carplay <app-dir> <data-dir> <wid> <width> <height>
+#   cp_root.sh g80carplay <app-dir> <data-dir> <wid> <width> <height> [audio,keys]
+#                                                          (what the launcher shares out: sudo drops G80_AUDIO and G80_KEYS)
 #   cp_root.sh g80carplay-prime <app-dir> [--no-port]      (the boot prime, below)
 #
 # cp_app.py (meego) copies this file to /tmp/AppUpgrade with the factory sudoers' `sudo -n /bin/cp` and
@@ -54,7 +55,7 @@ if [ "$1" = g80carplay-prime ]; then
     rm -rf "$BASE/stage.old"
     exec ${CP_PYTHON:-python} "$BASE/stage/lib/cp_prime.py" "$BASE/stage" $NOPORT
 fi
-if [ "$1" != g80carplay ] || [ $# -ne 6 ]; then echo "usage: cp_root.sh g80carplay <app> <data> <wid> <w> <h>" >&2; exit 2; fi
+if [ "$1" != g80carplay ] || [ $# -lt 6 ] || [ $# -gt 7 ]; then echo "usage: cp_root.sh g80carplay <app> <data> <wid> <w> <h> [audio,keys]" >&2; exit 2; fi
 APP=$2; DATA=$3; WID=$4; W=$5; H=$6
 case "$APP" in */g80apps/carplay) ;; *) echo "not a CarPlay app folder: $APP" >&2; exit 2 ;; esac
 case "$WID" in ''|*[!0-9]*) exit 2 ;; esac
@@ -89,6 +90,8 @@ if [ $STAGED = 0 ]; then
     done
 fi
 export CP_STAGED=$STAGED
+case ",${7:-}," in *,audio,*) export G80_AUDIO=1 ;; esac
+case ",${7:-}," in *,keys,*) export G80_KEYS=1 ;; esac
 [ -d "$APP/data/sim" ] && ln -s "$APP/data/sim" "$RUN/data/sim"
 chmod 755 "$RUN/lib/cpstream" 2>/dev/null
 export DISPLAY=${DISPLAY:-:0}

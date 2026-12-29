@@ -1,6 +1,6 @@
 # 43. CarPlay turn arrows on the HUD / cluster — relay design and facts (2026-12-06)
 
-Goal: while CarPlay guides (Apple Maps, Google Maps; **not the released Waze**, §8), the head-up display and the cluster show the
+Goal: while CarPlay guides (Apple Maps, Google Maps; Waze not up to 5.24, a later update perhaps, §8), the head-up display and the cluster show the
 turn arrow and the distance, as they do for the built-in maps. Builds on `docs/39` (the HU→HUD path) and
 `docs/41` (the cluster path, emulator `can0`). Status per part in §6.
 
@@ -1049,9 +1049,12 @@ Next: a phone drive with the CarPlay card's log (`hud: maneuver … type n`), to
 whether road names come; then the relay sends `0x123` and `0x506`, plus `F0` through the MICOM. Each new
 frame goes to a parked check card first, as Excursion 20 did for `0x115`. That card is Excursion 23 (docs/51).
 
-## 8. Waze sends no guidance to the car (2026-12-27)
+## 8. Waze: no guidance for the car up to 5.24; a newer one reported (2026-12-29)
 
-**The released Waze gives a CarPlay car no turn-by-turn data at all:** no street names, no arrows, no distances. The relay has
+**Reported by a user, not yet measured with this relay (2026-12-29):** an App Store update of Waze from December 2026 brings its guidance to the car's HUD. Which version, and
+what of it arrives (arrow, distance, street), is not known. The rest of this section is about versions up to 5.24.
+
+**Waze up to 5.24 gives a CarPlay car no turn-by-turn data at all:** no street names, no arrows, no distances. The relay has
 nothing to pass on, and nothing on our side can change that. Found by other projects; not yet measured in our car.
 
 | Source | What it says |
@@ -1065,6 +1068,10 @@ One report goes the other way: in [issue 8](https://github.com/luka-dev/mib2q-ca
 on an iOS 27 beta saw Waze guidance once while standing still, and not while driving.
 
 **How to tell:** `0x5201` parameter 0x13 (SourceName) names the app that guides, 0x14 is 1 when it gives guidance and 0 when it does not.
+Since 1.12.0 `Documents/carplay/guidance_last.txt` has both for each app that guides, and whether maneuvers (`0x5202`) came: `guidance from "Waze", supports route
+guidance: 1, route: route-set, maneuvers: yes`. We ask for both parameters in `0x5200` (§2).
+
+**The relay needs nothing made for Waze.** It takes `0x5201` and `0x5202` from whichever app sends them and does not look at the name or at 0x14.
 
 **The way round it** is to read the turn card off the picture, as
 [ftojke/BMW-iDrive6-CarPlay-HUD](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/pull/5) does while parameter 0x14 is 0. We have not built that.

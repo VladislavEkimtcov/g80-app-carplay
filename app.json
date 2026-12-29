@@ -7,7 +7,7 @@
    {"id":"on-plug","label":"Auto-start on plug: On","stay":true},
    {"id":"music","label":"Enable audio relay: Off","stay":true},
    {"id":"navi","label":"Directions over radio: Off","stay":true},
-   {"id":"siri","label":"Siri on voice button: Off","stay":true}
+   {"id":"siri","label":"Siri on voice button: On","stay":true}
  ],
  "menu_more":[
    {"id":"voice","label":"CarPlay directions: On","stay":true},

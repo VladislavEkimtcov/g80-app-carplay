@@ -3,7 +3,9 @@
 # AppVR and MICOM manager. siri_e2e_guest.py says what it checks. The iPhone and the microphone are stand-ins.
 #
 #   G80_INSTANCE=4 ./siri_emulator_e2e.sh        the instance must be running a prepared overlay
-#                                                 (g80emu fixup, gl-install, micom-rule, restart) for 2 minutes
+#                                                 (g80emu fixup, gl-install, micom-rule, restart) for 2 minutes,
+#                                                 without the Apps launcher: from 1.19.0 on its helper always holds the button device.
+#                                                 This is about our own lib/cpkeys and the sound; share_emulator_e2e.sh has the launcher's
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 export G80_PLATFORM="${G80_PLATFORM:-$here/../g80-platform}"
@@ -11,6 +13,7 @@ export G80_INSTANCE=${G80_INSTANCE:-1}
 [ "$G80_INSTANCE" = 3 ] && { echo "instance 3 belongs to another agent" >&2; exit 2; }
 emu="$G80_PLATFORM/emulator/g80emu"
 "$emu" status | grep -q '^running' || { echo "instance $G80_INSTANCE is not running" >&2; exit 2; }
+[ -z "$("$emu" exec 'pidof g80launcher' 20 2>/dev/null | tr -dc 0-9)" ] || { echo "the Apps launcher runs: it holds the buttons" >&2; exit 2; }
 "$here/build.sh" >/dev/null 2>&1 || { echo "build.sh failed" >&2; exit 1; }
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 mkdir "$t/siri"
