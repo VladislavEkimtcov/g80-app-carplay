@@ -84,7 +84,8 @@ lets meego run `/bin/cp` and `/tmp/AppUpgrade` without a password, so `cp_app.py
 `sudo -n /bin/cp bin/cp_root.sh /tmp/AppUpgrade` then `sudo -n /tmp/AppUpgrade g80carplay <app> <data> <wid> <w> <h> <audio,keys>`. The last argument is what the launcher shares out
 (`G80_AUDIO`, `G80_KEYS`; `-` = nothing); `cp_root.sh` sets both again. **`sudo` drops the environment** (the factory's `/etc/sudoers`:
 `Defaults env_reset`, neither name in `env_keep`). Up to 1.11.1 nothing carried them over, so in a car §11.7 and the launcher's buttons (§12)
-never ran, while every test that starts the receiver's parts by itself passed (found 2026-12-29).
+never ran, while every test that starts the receiver's parts by itself passed (found 2026-12-29). `share_emulator_e2e.sh tile` goes the whole way,
+from the tile through `sudo` to the receiver, with a simulated phone: the held voice button on the car's home screen comes to CarPlay (emulator, 2026-12-29).
 Never while a card update runs (a process whose argv ends in `AppUpgrade`). `cp_root.sh` removes
 `/tmp/AppUpgrade` at once, validates its arguments, copies `lib/` and `data/` (not `data/sim`) to
 `/tmp/g80carplay/run.<pid>/` and execs the engine there. If the sudo step fails the screen says "This car

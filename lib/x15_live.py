@@ -1103,9 +1103,7 @@ def live15_factory(outdir, store, chip, cert, port):
     if MUSIC is not None:
         MUSIC.pause = rx.music_pause             # the relay is older than the receiver (it asks at iAP2 time)
     siri_start(rx)
-    t = threading.Thread(target=keep_run, args=(rx,))
-    t.daemon = True
-    t.start()
+    keep_start(rx)
     return rx
 
 
@@ -1545,6 +1543,12 @@ def keep_run(rx):
     keep_now()
 
 
+def keep_start(rx):
+    t = threading.Thread(target=keep_run, args=(rx,))
+    t.daemon = True
+    t.start()
+
+
 def hud_sim(relay, stop):
     """Emulator: a simulated phone's route guidance (cp_hud.DEMO_DRIVE, looped) through the real
     parameter encoding and x6's parser, into the relay - as x6.iap2_session would hand it over."""
@@ -1603,6 +1607,7 @@ def sim(outdir, seconds, simdir, die_after=None):
         th.start()
     music_relay(rx)                      # as with a phone: the sound and the buttons are asked for (share_emulator_e2e.sh)
     siri_start(rx)
+    keep_start(rx)
     try:
         ph.run()
     except Exception:
