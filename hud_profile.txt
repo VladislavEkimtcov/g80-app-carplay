@@ -22,8 +22,12 @@ engine_kinds=0
 # The engine's approach length: within it the near form (0D + angle) with the bar counting down
 # (A at near_m, 0 at the junction); beyond it the far form (43/46) with bar A. Car, city streets:
 # 485-494 m fits 273 of the 274 turn frames of both drives; 1600 ft = 488 m (docs/43 4.1g).
-# Highways may use a longer one (interstate drive).
 near_m=488
+# The same on a highway: the engine's guide distance there is 1600 + 160 m, about 1.1 mi (docs/43 4.1n; not
+# yet seen in the car). Used for exits and highway changes, and for a keep left / right from highway_kmh up;
+# never for turns. 0 = near_m everywhere.
+near_highway_m=1760
+highway_kmh=88
 # The car puts its compass heading (7.5 deg steps) in b3 of far and arrived frames. -1 = take it from
 # AppNavi's idle 08 frames, which follow the heading while it has no route (car, Excursion 20: 5
 # changes in a 36 s drive); 0x00-0x2F = a fixed value.
@@ -54,7 +58,8 @@ arrived_s=3
 
 # Beyond the arrow (Excursion 23, car 2026-12-13, docs/51 section 8; docs/43 4.1j):
 # 0x123 b7 = the HUD's "approaching turn" bar, which the HUD drew only with 0x123 next to 0x115: 100 -
-# progress (64 far away, 1 at the junction, FF on the destination approach), as AppNavi. 0 = not sent.
+# progress within the approach (64 where it starts, 1 at the junction); FF = no bar, before the approach and
+# on the way to the destination, as AppNavi (docs/43 4.1n). 0 = not sent.
 approach_id=0x123
 # The trip on the cluster in eta_id (0x506): distance and h:mm left from the phone's DistanceRemaining and
 # TimeRemainingToDestination (the cluster drew 23 01 25 .. 000C 0A00 as 12.3 mi, 1:37). 0 = not sent.

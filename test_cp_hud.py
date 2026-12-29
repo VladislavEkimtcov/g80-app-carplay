@@ -703,7 +703,7 @@ def t_extras_encoder():
     b7 = H.approach_b7
     check(56 <= b7(275, 488) <= 59 and 30 <= b7(160, 488) <= 33 and 2 <= b7(15, 488) <= 5,
           'car pairs: 900 ft 56-59, 500 ft 30-33, 50 ft 2-5 (%d %d %d)' % (b7(275, 488), b7(160, 488), b7(15, 488)))
-    check(b7(0, 488) == 1 and b7(488, 488) == 100 and b7(5000, 488) == 100, 'at the junction 1 (0 -> 1), 64 at and beyond near_m')
+    check(b7(0, 488) == 1 and b7(488, 488) == 100 and b7(5000, 488) == 100, 'at the junction 1 (0 -> 1), 64 at near_m')
     prof = H.load_profile([os.path.join(HERE, 'hud_profile.txt')])
     e = H.HudEncoder(prof)
 
@@ -712,11 +712,13 @@ def t_extras_encoder():
         return dict([(k, H.hexs(x) if x is not None else None)
                      for k, x in e.encode(H.Guidance(True, kind, None, meters, v, t, u, **kw)).items()])
     check(f('right', 160)[0x123] == '000000C0FFFF0F21', 'right 500 ft: 0x123 b7 33 %s' % f('right', 160)[0x123])
-    check(f('right', 900)[0x123] == '000000C0FFFF0F64', 'far right: 64 (car 43 -> 64)')
+    check(f('right', 900)[0x123] == '000000C0FFFF0FFF' and f('keep-right', 900)[0x123].endswith('FF') and
+          f('right', 489)[0x123].endswith('FF') and f('right', 488)[0x123].endswith('64'),
+          'beyond the approach: FF, no bar (car: both far stretches), 64 where it starts')
     check(f('arrive', 50)[0x123] == '000000C0FFFF0FFF' and f('arrive-left', 900)[0x123].endswith('FF'),
           'destination approach: FF (car 70/72)')
     check(H.hexs(e.encode(H.Guidance(True, 'arrived', None, 0, 0, None, 'ft'))[0x123]) == '000000C0FFFF0F64', 'arrived: 64')
-    check(H.hexs(e.encode(H.Guidance(True, 'left', 1))[0x123]) == '000000C0FFFF0F64', 'no distance: 64')
+    check(H.hexs(e.encode(H.Guidance(True, 'left', 1))[0x123]) == '000000C0FFFF0FFF', 'no distance: no bar')
     check(H.hexs(e.idle()[0x123]) == '000000C0FFFF0F64' and H.hexs(e.idle()[0x506]) == 'FFFFFF00FFFF0F00',
           'idle 0x123 / 0x506 = AppNavi\'s measured idle frames')
     # trip: the Excursion 23 frame, which the cluster drew as 12.3 mi and 1:37
@@ -750,6 +752,24 @@ def t_extras_encoder():
     lab = os.environ.get('G80_LAB')
     logs = glob.glob(os.path.join(lab, 'excursion18', '*', 'can.log')) if lab else []
     n = bad = 0
+    far_b7 = {}                          # b7 on the bus during AppNavi's far turns 43/46, held 2 s or longer
+    for path in logs:
+        far_at = cur7 = None
+        for line in open(path):
+            mm = re.search(r'\(([0-9.]+)\).*\s(115|123)#([0-9A-F]{16})', line)
+            if not mm:
+                continue
+            t, b = float(mm.group(1)), bytearray(H.bytes_from_hex(mm.group(3)))
+            if mm.group(2) == '123':
+                cur7 = b[7]
+            elif b[0] in (0x43, 0x46):
+                far_at = far_at or t
+                if t - far_at >= 2:
+                    far_b7[cur7] = far_b7.get(cur7, 0) + 1
+            else:
+                far_at = None
+    if logs:
+        check(list(far_b7.keys()) == [0xFF], 'car: 0x123 b7 is FF (no bar) during every far turn %r' % far_b7)
     for path in logs:
         last = None
         for line in open(path):
@@ -811,8 +831,8 @@ def t_relay_extras():
     r.on_iap2(H.MSG_MANEUVER, H.build_maneuver(2, 1, u'Café Straße'))
     clk.t += 1
     r.on_iap2(H.MSG_UPDATE, H.build_update(1, [2], 900, dist_left=18000, time_left=4800))
-    check(st.texts()[-1] == u'Café Straße' and ids(sink, 0x123)[-1] == '000000C0FFFF0F64',
-          'next maneuver: its street (UTF-16), far bar 64')
+    check(st.texts()[-1] == u'Café Straße' and ids(sink, 0x123)[-1] == '000000C0FFFF0FFF',
+          'next maneuver: its street (UTF-16), far: no bar')
     # a maneuver without a road name: its name instead of a blank
     r.on_iap2(H.MSG_MANEUVER, H.build_maneuver(3, 2))
     clk.t += 1
@@ -902,7 +922,7 @@ def t_relay_speed_bar():
     488 m fell in thirds. With the car's speed (0x56E) it counts down in small steps."""
     def drive(speed_kmh, send_speed=True, start=700.0, figure_mi=True):
         r, sink, clk, logs = relay(extras=True)
-        r.on_iap2(H.MSG_MANEUVER, H.build_maneuver(3, 14, 'I-57'))
+        r.on_iap2(H.MSG_MANEUVER, H.build_maneuver(3, 2, 'Oak'))     # a turn: the 488 m approach
         v = speed_kmh / 3.6
         shown, b7s, last_fig = None, [], None
         if send_speed:
@@ -958,6 +978,77 @@ def t_relay_speed_bar():
     prof = H.load_profile([])
     prof['speed_id'] = 0
     check(0x56E not in H.rx_ids(prof), 'speed_id 0: 0x56E not received')
+
+
+def t_relay_bar_appears():
+    """The bar is not there until the maneuver is close, as AppNavi's (owner 2026-12-28, docs/43 4.1n): 0x123 b7
+    FF before the approach, then 64 -> 1. The approach is 1760 m on a highway, 488 m elsewhere."""
+    def drive(mtype, kmh, start, slow=None, prof=None):
+        """[(true distance, b7)] over a drive to the maneuver; slow (m, km/h): that speed from there on."""
+        r, sink, clk, logs = relay(prof, extras=True)
+        r.on_iap2(H.MSG_MANEUVER, H.build_maneuver(1, mtype, 'Oak'))
+        out, d, last_fig, v = [], float(start), None, None
+        while d > 0:
+            want = slow[1] if slow and d <= slow[0] else kmh
+            if want != v:
+                v = want
+                sink.inbox.append((0x56E, bytes(bytearray([v, 0, 0, 0, 0, 0, 0, 0]))))
+                r.tick()
+            if d >= 152:
+                fig = int(round(d / 160.9))
+                meters, text, units = int(fig * 160.9 - 0.5), '%d.%d' % (fig // 10, fig % 10), 1
+            else:
+                fig = -int(round(d * 3.28084 / 50.0)) * 50
+                meters, text, units = int(-fig / 3.28084), '%d' % -fig, 4
+            if fig != last_fig:
+                r.on_iap2(H.MSG_UPDATE, H.build_update(1, [1], meters, text, units))
+                last_fig = fig
+            r.tick()
+            f = r.last.get(0x123)
+            if f is not None:
+                out.append((d, bytearray(f)[7]))
+            clk.t += 0.1
+            d -= v / 3.6 * 0.1
+        return out, r
+
+    def starts(b7s):
+        return [d for d, b in b7s if b != 0xFF][0]
+
+    def runs_down(b7s):
+        seen = [b for _d, b in b7s]
+        first = [i for i, b in enumerate(seen) if b != 0xFF][0]
+        run = seen[first:]
+        return (set(seen[:first]) <= set([0xFF]) and run[0] >= 0x60 and run[-1] <= 3 and
+                all([0 <= run[i] - run[i + 1] <= 6 for i in range(len(run) - 1)]))
+    # the owner's case: a turn, the next one 3 miles on
+    b7s, r = drive(2, 60, 4828)
+    check(runs_down(b7s) and 400 <= starts(b7s) <= 500, 'a turn 3 mi away: no bar, then 100 -> 1 from about 0.3 mi (from %d m)' % starts(b7s))
+    r.on_iap2(H.MSG_MANEUVER, H.build_maneuver(2, 1, 'Elm'))
+    r.clock.t += 1
+    r.on_iap2(H.MSG_UPDATE, H.build_update(1, [2], 4828, '3.0', 1))
+    check(ids(r.sink, 0x123)[-1].endswith('FF') and ids(r.sink, 0x115)[-1][:2] == '46', 'after the turn: the bar goes, it does not fill up')
+    b7s, r = drive(2, 100, 4828)
+    check(runs_down(b7s) and 400 <= starts(b7s) <= 500, 'a fast road\'s turn: still 0.3 mi (from %d m)' % starts(b7s))
+    # highway: exits always, keeps at highway speed
+    b7s, r = drive(23, 110, 4828)
+    check(runs_down(b7s) and 1650 <= starts(b7s) <= 1770, 'an exit: from about 1.1 mi (from %d m)' % starts(b7s))
+    b7s, r = drive(23, 110, 4828, slow=(1000, 20))
+    check(runs_down(b7s), 'a queue before the exit: the bar goes on, no jump')
+    b7s, r = drive(14, 110, 4828, slow=(1000, 40))
+    check(runs_down(b7s) and starts(b7s) > 1600, 'a keep at highway speed: from 1.1 mi, also when slowing down (from %d m)' % starts(b7s))
+    b7s, r = drive(14, 60, 4828)
+    check(runs_down(b7s) and 400 <= starts(b7s) <= 500, 'a keep in the city: from 0.3 mi (from %d m)' % starts(b7s))
+    b7s, r = drive(14, 60, 1200, slow=(480, 110))
+    check(runs_down(b7s), 'speeding up once the bar runs: no jump back')
+    # a new route to the same exit starts over; 0 = one length everywhere
+    b7s, r = drive(23, 110, 2500)
+    r.clock.t += 1
+    r.on_iap2(H.MSG_UPDATE, H.build_update(1, [1], 3218, '2.0', 1))
+    check(ids(r.sink, 0x123)[-1].endswith('FF') and r.approach is None, 'reroute to the same exit from 2 mi: no bar again')
+    prof = H.load_profile([])
+    prof['near_highway_m'] = 0
+    b7s, r = drive(23, 110, 4828, prof=prof)
+    check(runs_down(b7s) and 400 <= starts(b7s) <= 500, 'near_highway_m=0: an exit from 0.3 mi')
 
 
 def t_road_fallback():
@@ -1096,7 +1187,7 @@ def t_cp_tp():
 
 def main():
     for t in (t_parse, t_kinds, t_distance, t_model, t_encoder, t_profile, t_relay, t_relay_other_sender, t_relay_yield, t_relay_arrival, t_relay_user_clear,
-              t_relay_sink_failures, t_demo, t_extras_encoder, t_relay_extras, t_relay_speed_bar, t_road_fallback, t_maneuver_phrase, t_cp_tp,
+              t_relay_sink_failures, t_demo, t_extras_encoder, t_relay_extras, t_relay_speed_bar, t_relay_bar_appears, t_road_fallback, t_maneuver_phrase, t_cp_tp,
               t_x6_hook, t_hud_sim_x15):
         try:
             t()

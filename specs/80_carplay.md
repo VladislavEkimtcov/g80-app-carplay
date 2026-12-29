@@ -34,7 +34,7 @@ apps/carplay/cp_engine.py   engine (root): phone detection, session step machine
 apps/carplay/cp_view.py     hosted viewer: picture + touch inside the app window
 apps/carplay/cp_proto.py    pure parts (lines, key policy, texts, config, EngineCore), host-tested
 apps/carplay/cp_hud.py      CarPlay turn arrows -> HUD/cluster frames on can0 (docs/43), host-tested: 0x115 arrow,
-                            0x123 approach bar, 0x506 trip on the cluster (Excursion 23, docs/51)
+                            0x123 approach bar (only near the turn), 0x506 trip on the cluster (Excursion 23, docs/51)
 apps/carplay/cp_service.py  the service (§10): started by the launcher at boot, opens CarPlay on plug-in & warms chip
 apps/carplay/cp_warm.py     out-of-sight MSVDX prewarmer (§10): hidden window at y=720 until CarPlay starts
 apps/carplay/carplay_service.sh -> bin/carplay-service

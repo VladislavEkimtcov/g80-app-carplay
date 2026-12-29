@@ -105,6 +105,9 @@ printf '%s\n' "$got" | grep -q '^0D00000C01F43040$' && ok "500 ft right = the ca
     || bad "last frame not the idle frame" "$got"
 printf '%s\n' "$got123" | grep -q '^000000C0FFFF0F21$' && ok "0x123 at 500 ft = b7 33 (000000C0FFFF0F21, car 30-33)" \
     || bad "0x123 500 ft frame missing" "$got123"
+# 0x123 goes out on change only, after its 0x115: what stands when the next 0x115 comes is the far turn's bar
+far=$(tail -n +$(( n0 + 1 )) "$CANLOG" | grep -oE ' (115|123)#[0-9A-F]{16}' | awk '/123#/{b=substr($1,19)} /115#/{if(f)print b0; f=/115#4[36]/} {b0=b}' | sort -u | tr '\n' ' ')
+[ "$far" = "FF " ] && ok "0x123 FF (no bar) with every far turn 43/46, as AppNavi (docs/43 4.1n)" || bad "0x123 with a far turn: '$far'" "$got123"
 printf '%s\n' "$got123" | grep -q 'FF$' && ok "0x123 FF on the destination approach" || bad "no 0x123 FF" "$got123"
 [ "$(printf '%s\n' "$got123" | tail -1)" = "000000C0FFFF0F64" ] && ok "0x123 put back to 64 at the end" \
     || bad "0x123 not put back" "$got123"

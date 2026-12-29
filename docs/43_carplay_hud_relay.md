@@ -177,7 +177,7 @@ HUD showed only left, right and "arriving" left/right.
   `…3060` feet). Turns seen: `0D`/`0C` (right) and `0D`/`24` (left) only; no U-turn, slight turn,
   exit or keep was asked for in a grid (AppNavi recalculates around the block instead).
 * `0x123` byte 7 counts down while a `0D` turn nears (`0x20` at 500 ft → `0x01`) and returns to `0x64`
-  with no maneuver. `0x506` changes about once a second while guiding (contents not decoded).
+  with no maneuver (`FF` while the next turn is still far, §4.1n). `0x506` changes about once a second while guiding (contents not decoded).
 * AppNavi's CAN-TP text (TP `0x49B`): `F0` = the next street name (UTF-16LE right after the opcode),
   `F4` = the destination, with **one byte (`00`) between the opcode and the text**; both sent once per
   change, empty when cleared.
@@ -671,7 +671,7 @@ AppNavi's own formatter (§4.1d) gives the same numbers for b4-5 and the tenth d
 
 **Bar [code + car fit]:** `MakeRFClusterInfo` sets record b7's high nibble = `GS+0xab5 × 205 >> 11`, which is progress / 10 for 0-100. `GS+0xab5` is the percentage of the approach driven, the same number 0x123's b7 = 100 − progress uses. AppNavi sends `0xA − n`, so **bar = 10 − progress / 10**: A where the approach starts, 0 at the junction.
 
-The approach length is the engine's. Fitting it to every `0D` frame of both drives (274 distinct frames), a length of **485-494 m** reproduces 273. The one miss is a 10 ft frame with bar 0, sent at the junction. **1600 ft = 488 m** is in that range, and it also matches the far → near switch the car showed at 0.3 mi (`46…20A3` then `0D…20A3`). City streets only; the interstate may use a longer approach. Far frames (`43`/`46`) and destination frames (`70`/`72`) carry bar `A`. With no distance, b4-5 = `000A`, b6 = 0 and b7 = `F0`.
+The approach length is the engine's. Fitting it to every `0D` frame of both drives (274 distinct frames), a length of **485-494 m** reproduces 273. The one miss is a 10 ft frame with bar 0, sent at the junction. **1600 ft = 488 m** is in that range, and it also matches the far → near switch the car showed at 0.3 mi (`46…20A3` then `0D…20A3`). City streets only; the highway approach is longer (§4.1n). Far frames (`43`/`46`) and destination frames (`70`/`72`) carry bar `A`. With no distance, b4-5 = `000A`, b6 = 0 and b7 = `F0`.
 
 **Destination side [measured]:** `70` = destination on the right, `72` = on the left. In both drives AppNavi's guidance panel showed the flag on that side of the road when the frame was sent. The engine's own side for the codes agrees: `RGUGetDirByRgCode(8004)` = right → `70`, `802E` = left → `72`. `71` (`802D`) has not been seen.
 
@@ -784,8 +784,9 @@ So the cluster's trip view is `0x506` (plus CAN-TP `F4`, the destination name, e
 CarPlay sends the same numbers (§7): the relay can fill `0x506` from the phone.
 
 **`0x123` b7 is the approach bar [car frames; fit].** While a `0D` turn nears, b7 ≈ metres to the turn ×
-100 / 488 (900 ft → 56-59, 500 ft → 30-33, 50 ft → 2-5, at the junction 1), `64` with no turn, `FF` during
-the destination (`70`/`72`) approach. 488 m is the relay's `near_m`, so b7 = 100 − progress, the
+100 / 488 (900 ft → 56-59, 500 ft → 30-33, 50 ft → 2-5, at the junction 1), `64` with no route, `FF` during
+the destination (`70`/`72`) approach **and during every far turn (`43`/`46`)**: no bar (§4.1n; until 2026-12-28 this
+paragraph missed the far turns). 488 m is the relay's `near_m`, so b7 = 100 − progress, the
 engine's own count (§4.1d). Bytes 0-6 never change (`000000C0FFFF0F`). The relay does not send `0x123`
 yet; the HUD's "approaching turn" bar, missing in the owner's CarPlay drives, is the likely reader [guess:
 the relay's `0x115` bar nibble is already there].
@@ -819,8 +820,8 @@ asked yet.
 After Excursion 23 (docs/51 §8) the relay writes three more things, all switchable in `hud_profile.txt`:
 
 * **`0x123`** (`approach_id`): `000000C0FFFF0F` + b7. b7 = 100 − progress (`approach_b7`, at least 1),
-  `64` beyond `near_m` and with no distance, `FF` on the destination approach (`70`/`72`), `64` when
-  arrived. Car check: every `0x123` AppNavi sent next to a `0D` frame in both Excursion 18 drives fits within
+  `FF` on the destination approach (`70`/`72`), `64` when arrived. Beyond `near_m` and with no distance it was `64`, a
+  full bar; since 1.11.1 `FF`, no bar (§4.1n). Car check: every `0x123` AppNavi sent next to a `0D` frame in both Excursion 18 drives fits within
   the display rounding (`test_cp_hud.t_extras_encoder`).
 * **`0x506`** (`trip`): from `0x5201` 7 DistanceRemaining and 6 TimeRemainingToDestination. b0 = unit
   nibble | tenth digit (the `car_distance` steps), b1-2 = hours and minutes left (binary, rounded up,
@@ -923,12 +924,46 @@ near / far choice use the count; the distance digits stay the phone's, as its sc
 (`t_relay_speed_bar`, 100 km/h through the I-57 figures): steps of at most 6 of 100, 91 at 441 m, 1 at the
 junction; without speed frames the old 100 → 83 → 50 jumps. Car check: the next drive with a turn.
 
+### 4.1n When the bar appears (2026-12-28)
+
+**The owner, after CarPlay drives:** the bar runs out well, but after a turn it fills up again and sits there full until the
+next turn is close. The built-in navigation has no bar until then.
+
+**AppNavi [car, the first Excursion 18 drive; the second had no far turn]:** `0x123` b7 = `FF` during both far stretches
+(`43` for 27 s, `46` for 33 s), and a real count from the
+same moment the arrow becomes the near `0D`: `46…20A3` with `FF`, then `0D…20A3` with `62`. `64` comes only with `02`, `0A`,
+`03` and `08`, when there is no maneuver to show. The relay sent `64` for a far maneuver, which the HUD draws as a full bar.
+
+**Where the approach starts [code, `libiEngine2.so` of the unpacked 2017 G80 USA map package; a neighbour of the car's build]:**
+`CRGMan::MakeRFTurnDistBar` (`0x37a600`) writes `GS+0xab5` only while `GetRemainDist() <= GetGuideDist(1)`, as
+100 − remain × 100 / guide distance. `CRGEvent::GetGuideDist(1)` (`0x39fea0`) = the event's distance 1 + a margin, set in
+`CRGEvent::SetRGEvent` (`0x3a2480`) by the road the maneuver is on; the distances come from
+`CRG::SetParamValueByNation` (`0x33ad90`), here with the options of the US map and miles:
+
+| Road at the maneuver (engine) | Distance + margin | Bar from |
+| :-- | :-- | :-- |
+| category 0 with link category ≤ 3 (highway [guess: by its distances]) | 1600 + 160 m | **1760 m, 1.1 mi** |
+| category 2 | 400 + 120 m | 520 m |
+| all others | 400 + 80 m | 480 m, 0.3 mi (the car's frames fit 485-494, §4.1g) |
+
+So §4.1g's open question is answered: the highway does use a longer approach. No car capture of it yet.
+
+**The relay (1.11.1):** b7 = `FF` beyond the approach and with no distance, then 100 − progress. The approach is `near_m` (488 m),
+or `near_highway_m` (1760 m) on a highway. The phone does not say which road it is, so this is a rule of ours, not AppNavi's:
+exits (`off-ramp*`) and highway changes (`change-highway*`) always count as highway, a keep left / right counts from
+`highway_kmh` (88 km/h, 55 mph) up, and turns never do. The choice is made when the maneuver's bar starts and holds until the next
+maneuver, so slowing down in a queue does not make the bar jump. Tests: `t_relay_bar_appears`, and `t_extras_encoder` checks
+the `FF` rule against the car's own log.
+
+**Car check, next drive:** no bar after a turn when the next one is far. That the HUD hides the bar on `FF` follows from the owner's
+view of the built-in navigation, which sends it with `43`/`46` and `70`/`72`; the relay's exits, keeps and slight turns send `FF` with a near arrow (`0D`/`11`).
+
 ### 4.2 Not known yet
 
 * The HUD icon for the engine kinds not yet drawn (left exit `12`, keeps `A1`/`A2`, the far forms
   `41`-`48`, `60+h`, `A4`/`A5`); the relay sends them only with `engine_kinds=1`. Drawn in the car
   (§4.1i): `1F`, `20`, `11`.
-* The keep family (family 1) and the approach length on a highway. Family 2 = exit is settled (§4.1i).
+* The keep family (family 1). The approach length on a highway is read from the code (§4.1n), not yet seen. Family 2 = exit is settled (§4.1i).
 * The iAP2 enum numbers (maneuver type, units, driving side, exit-angle sign): logged by the relay on the
   first phone session (`hud: maneuver … type n`).
 * ~~Whether the **cluster** draws the relay's `0x115`~~: no arrows at all; it shows the trip (`0x506`),

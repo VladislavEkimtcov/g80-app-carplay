@@ -21,7 +21,8 @@ HUD drew correctly when sent by this relay's encoder (Excursion 20, 2026-12-11, 
 engine_kinds=1 adds the engine kinds the HUD has not shown yet (keep, left exit, far forms).
 
 Beyond the arrow (Excursion 23, car 2026-12-13, docs/51 section 8): 0x123 b7 = the approach bar the HUD
-draws only with it (100 - progress, AppNavi's rule), 0x506 = the trip on the cluster (distance and h:mm
+draws only with it (100 - progress within the approach, FF = no bar before it, AppNavi's rule: docs/43
+section 4.1n), 0x506 = the trip on the cluster (distance and h:mm
 left, from the phone's DistanceRemaining / TimeRemainingToDestination), and the next street as CAN-TP F0
 on the HUD (cp_tp.py, run as meego). 0x1E5 (the speed limit) stays AppNavi's.
 """
@@ -89,6 +90,11 @@ _KIND_OF = {
     'arrive-end-of-directions': 'arrive', 'sharp-left': 'sharp-left', 'sharp-right': 'sharp-right',
     'slight-left': 'slight-left', 'slight-right': 'slight-right', 'change-highway': 'straight',
     'change-highway-left': 'keep-left', 'change-highway-right': 'keep-right'}
+
+
+# Maneuvers that are on a highway whatever the speed: their approach (the bar) is the engine's highway one.
+HIGHWAY_TYPES = ('off-ramp', 'off-ramp-left', 'off-ramp-right', 'change-highway', 'change-highway-left',
+                 'change-highway-right')
 
 
 def maneuver_name(t):
@@ -248,6 +254,7 @@ class Guidance(object):
         self.trip = trip              # (whole, tenths, unit) to the destination as the car shows it, or None
         self.trip_s = trip_s          # seconds to the destination (phone's TimeRemainingToDestination)
         self.bar_m = None             # meters for the approach bar: dist_m counted down by the car's speed
+        self.near_m = None            # this maneuver's approach length (Relay._approach); None: the profile's near_m
 
     def key(self):
         return (self.active, self.kind, self.value, self.tenths, self.unit)
@@ -483,6 +490,8 @@ PROFILE_DEFAULTS = {
     'idle_frame': '',         # whole idle frame as hex (overrides status_idle when set)
     'engine_kinds': 0,        # 1 = also the engine kinds the car has not shown (U-turn, exit, keep, roundabout)
     'near_m': 488,            # the engine's approach length: near form and the bar within it (car: 1600 ft)
+    'near_highway_m': 1760,   # the same on a highway (engine: 1600 + 160 m, docs/43 4.1n); 0 = near_m everywhere
+    'highway_kmh': 88,        # a keep left / right counts as a highway one from this speed (55 mph)
     'far_b3': -1,             # b3 of far / arrived frames: -1 = AppNavi's heading (its idle frames), else fixed
     'exit_angle_sign': 1,     # phone's exit angle * sign = clockwise degrees (GUESS until a phone is logged)
     'repeat_s': 0,            # 0 = send on change only (as AppNavi); > 0 = also repeat every n s
@@ -556,14 +565,16 @@ def _kind_override(v):
 
 
 APPROACH_HEAD = bytes(bytearray([0, 0, 0, 0xC0, 0xFF, 0xFF, 0x0F]))   # 0x123 b0-6, never changed in the car
-APPROACH_NONE = 0x64                 # b7 with no turn near (idle, far, arrived)
-APPROACH_DEST = 0xFF                 # b7 on the destination approach (70/72)
+APPROACH_NONE = 0x64                 # b7 with no route, and when arrived (car)
+APPROACH_OFF = 0xFF                  # b7 = no bar: a maneuver still beyond its approach (car: every far 43/46
+                                     # frame), and the destination approach (70/72)
 TRIP_IDLE = bytes(bytearray([0xFF, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0x0F, 0x00]))   # AppNavi's 0x506, no route
 
 
 def approach_b7(dist_m, near_m):
-    """0x123 b7 (docs/43 4.1c table and 4.1j: 100 - the engine's progress, 0 -> 1): 64 beyond near_m,
-    counting down to 1 at the junction. Car: 900 ft 56-59, 500 ft 30-33, 50 ft 2-5."""
+    """0x123 b7 within the approach (docs/43 4.1c table and 4.1j: 100 - the engine's progress, 0 -> 1): 64
+    at near_m, counting down to 1 at the junction. Car: 900 ft 56-59, 500 ft 30-33, 50 ft 2-5. Beyond near_m
+    there is no bar: APPROACH_OFF (HudEncoder._tbt)."""
     near_m = max(1, near_m)
     progress = int(100 * (near_m - min(max(dist_m, 0), near_m)) / near_m)
     return max(1, 100 - progress)
@@ -690,18 +701,17 @@ class HudEncoder(object):
         near_b0, near_b3, far_b0 = sh
         dest = near_b0 in DEST_KINDS
         bar_m = g.bar_m if g.bar_m is not None else g.dist_m
-        far = bar_m is not None and bar_m > p['near_m']
+        near_m = g.near_m or p['near_m']
+        far = bar_m is not None and bar_m > near_m
         if far and far_b0 is not None and not dest:
             b[0], b[3], bar = far_b0, self.head_b3(), 0xA
         else:                             # destination 70/72: b3 = heading, as the engine writes it
             b[0], b[3] = near_b0, self.head_b3() if dest else (near_b3 or 0) & 0xFF
-            bar = 0xA if (dest or far) else approach_bar(bar_m or 0, p['near_m'])
-        if dest:
-            b7 = APPROACH_DEST
-        elif g.dist_m is None or g.value is None:
-            b7 = APPROACH_NONE
+            bar = 0xA if (dest or far) else approach_bar(bar_m or 0, near_m)
+        if dest or far or g.dist_m is None or g.value is None:
+            b7 = APPROACH_OFF                 # the bar appears where the approach starts, as AppNavi's
         else:
-            b7 = approach_b7(bar_m, p['near_m'])
+            b7 = approach_b7(bar_m, near_m)
         if g.value is None:                   # no distance: as AppNavi's no-unit frames (000A00F0)
             b[5], b[7] = 0x0A, 0xF0
             return {p['tbt_id']: bytes(b)}, b7
@@ -932,6 +942,7 @@ class Relay(object):
         self.speed_at = None
         self.odo_m = 0.0             # meters driven, the integral of speed_kmh up to speed_at
         self.dr = None               # the bar's count-down: see _reckon
+        self.approach = None         # (maneuver, approach length) once its bar has started: see _approach
 
     FOREIGN_LOG = 200
     HISTORY = 600                    # entries per ring (events, phone messages)
@@ -962,6 +973,7 @@ class Relay(object):
         if not arrived:
             self.arrived_at = None
             self._reckon(g)
+            self._approach(g)
             return g
         now = self.clock()
         if self.arrived_at is None:
@@ -1029,6 +1041,28 @@ class Relay(object):
         est = max(0.0, min(est, dr['low']))
         dr['low'] = est
         g.bar_m = est
+
+    # -- where the bar starts (docs/43 4.1n): the engine shows it from the guide distance of the road the
+    # maneuver is on, 1760 m on a highway and about 488 m elsewhere. The phone does not tell the road, so:
+    # exits and highway changes are highway maneuvers, a keep is one at highway speed, a turn never is.
+    def _approach(self, g):
+        """Set g.near_m. Decided once per maneuver, when its bar starts, so slowing down on the way (a queue at
+        the exit) never makes a running bar jump or vanish."""
+        if not g.active or g.dist_m is None:
+            self.approach = None
+            return
+        near, far = self.p['near_m'], self.p.get('near_highway_m') or 0
+        dist = g.bar_m if g.bar_m is not None else g.dist_m
+        key = (g.mtype, g.kind, g.road)
+        if self.approach is not None and (self.approach[0] != key or dist > max(near, far)):
+            self.approach = None             # the next maneuver, or a new route to the same one
+        if self.approach is None:
+            if near < dist <= far and (maneuver_name(g.mtype) in HIGHWAY_TYPES or (
+                    g.kind in ('keep-left', 'keep-right') and (self.speed_kmh or 0) >= self.p['highway_kmh'])):
+                self.approach = (key, far)
+            elif dist <= near:
+                self.approach = (key, near)
+        g.near_m = self.approach[1] if self.approach is not None else near
 
     def _show(self, g):
         if g.key() != self.shown:
