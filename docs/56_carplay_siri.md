@@ -1,7 +1,7 @@
 # 56. CarPlay Siri, calls and voice apps in the car
 
-Status (1.12.0): on by default. **On the car, 1.7.1 to 1.10.0:** holding the button opened Siri, and talking to it worked; calls worked. **1.11.0, 2026-12-28:** the hold
-brought up the car's own Siri, because CarPlay and the launcher both wanted the button device (§3.1); fixed in 1.12.0, not yet tried in a car. How it is built:
+Status (1.12.1): on by default. **On the car, 1.7.1 to 1.10.0:** holding the button opened Siri, and talking to it worked; calls worked. **1.11.0, 2026-12-28:** the hold
+brought up the car's own Siri, because CarPlay and the launcher both wanted the button device (§3.1); fixed in 1.12.0 and right in the car since (2026-12-29, launcher 1.21.0). How it is built:
 `specs/80_carplay.md` section 12. **[M]** measured on a car or read in the factory's own code, **[R]** from another receiver's
 source (facts only, our own code), **[I]** inferred.
 

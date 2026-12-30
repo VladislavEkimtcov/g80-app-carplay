@@ -995,7 +995,7 @@ car stayed at or under the limit. What the HUD or the cluster does with it (blin
 hour" and "Be careful of speeding" are in the map card's English phrase file, which is shared with other countries (speed cameras, "safe-driving
 zones"); that the US build ever says them for an ordinary limit is not shown, and no capture or log of ours has it.
 
-**The relay (after 1.12.0)** listens to `0x1E5` (`limit_id`, 0 = not) and never writes it. `guidance_last.txt` says whether the map card was in the slot and
+**The relay (1.12.1)** listens to `0x1E5` (`limit_id`, 0 = not) and never writes it. `guidance_last.txt` says whether the map card was in the slot and
 whether a limit came (`speed limit from the built-in maps: yes`); the "Clear navi arrow" dump has the last one. No repeat of AppNavi's limit: nothing hides
 it as far as we know, and a repeated one could be a stale one. Test: `t_map_limit`.
 
