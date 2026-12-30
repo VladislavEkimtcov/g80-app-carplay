@@ -2,6 +2,9 @@
 
 Apple CarPlay over USB for the Genesis G80 "Apps" launcher (`g80app/1`, [spec 80](specs/80_carplay.md)). Uses the map SD card only (`media=sd`): the console USB port belongs to the iPhone.
 
+Also works on a 2016 Hyundai Genesis 3.8 Ultimate AWD (US, 9.2" screen, software `DH16MY.USA.SOP.11.031`), with no changes
+needed: [an owner reported](https://github.com/VladislavEkimtcov/g80-platform/issues/1#issuecomment-8223490413) maps, music, calls, Siri and Apple Maps turns on the HUD with CarPlay 1.11.1 (2026-12-30).
+
 ## Pairing identity
 
 No pairing identity, device ID, or phone capture ships in this repo or in built packages. Only `data/state_seed/setup_codes.txt` (`3939`) is shipped; on first start in a car, `x8_receiver.Store` generates that car's own Ed25519 identity (`identity_seed.hex`) and locally administered `device_id.txt` under `Documents/carplay/state/`, and `make_prewarm.py synth` generates a synthetic black `prewarm.h264` clip at build time.
