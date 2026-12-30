@@ -504,12 +504,12 @@ Real AppNavi from the car's map SD card, with the R7/R13/R14 shims; tools in SHI
 
 * **AppNavi guides in the emulator.** The map screen was still blocked then (§4.1a, solved 2026-12-30), but a destination can be given the way the iBox does (Bluelink "send to car"): MOSTManager's `/navigation` emits `onSearchRoute(QDBusVariant (yqyiis))` with optype 6 (`METHOD_STARTRESULTACK`), sender handle, target 1-3, lat/lon in degrees × 10⁷ and a name. AppNavi's slot (`0x8092ca0` in the unpacked build) checks optype 6 and plans the route: TTS "The route guidance will start now", `SetSearchRoute` back with optype 13. The stand-in `fake_most.py` takes over the bus name from the real MOSTManager. Frames:
   `115#09000000000A00F0` (search running, from `g_bRunningRP`), then `115#02000006000020F0` / `02000000000020F0` (not on the route; b3 = 0 when the route lies straight ahead of the car's heading), and `0x506` comes alive (`270C170000000500`).
-* **Blocker for driving the route: AppNavi ignores `gps_sim`'s position (SHIMS H14).**
+* **Driving the route was blocked then: AppNavi ignored `gps_sim`'s position (SHIMS H14).** Solved on 2026-12-30, see below.
   * Position stays at its start value. That value is read from `UserData/NA/ConfigMap.dat` (offset 20, 1/360000°, CRC-16/XMODEM), or is AppNavi's default (42.274686, −83.625311) when the file is missing.
   * Every start logs a map-matching `TIMEOUT` (`MMTImeoutLog.txt`).
   * Not fixed by `io_board_version = 2` (GPS module 2, as presumably in the car; the emulator's `micom.ko` has no such parameter, and every `/sys/module/micom/parameters` file **blocks on read** — reading one hung the serial shell), nor by starting on a road (a Main Street start position via `setpos.py`).
 
-  Until H14 is solved, the emulator gives the route-start frames (09, 02) but no maneuver kinds (0D, U-turn, exits).
+  **Since 2026-12-30** the simulated GPS sends what AppNavi reads (g80-platform `emulator/SHIMS.md` 5.7), and a driven route gives the frames of the car: `09`, `02` until the car is on the route, `0D` with the distance counting down, `0A` when planning again, `72` before the destination, `03`, `08`. Exits and U-turns have not been driven yet.
 * **0x506 b1:b2 = arrival time (hh:mm)** — see §4.1d.
 * **SD removed → `01FFFFFFFFFFFFFF`** (and 0x123/0x1E5 clears), then AppNavi exits — see §4.1d. A `51A#FF40FFFFFFFFFFFF` from another sender came in the same second.
 * **Idle heading (relay item 2):** not settled (§4.1d).
