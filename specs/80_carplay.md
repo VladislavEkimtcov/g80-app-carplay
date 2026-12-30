@@ -692,7 +692,8 @@ pressed, killed in the middle of a hold) and `audio_emulator_e2e.sh` (§11).
 **Part of the audio relay** (`MUSIC`; MENU → `Enable audio relay`; owner, 2026-12-23). It had its own switch until then. While an iPhone is on
 the console port or CarPlay runs, and 15 s longer, the Jukebox's place in the car's Media menu shows a CarPlay tile (drawn
 by `make_icon.py`: a solid block with a ring and a play mark, silver, or blue and glowing when focused, turned and lit as
-the car's own objects there). A tap opens CarPlay. `cp_service.py` starts `cp_tile.py` from a copy in RAM and tells it when to show.
+the car's own objects there; ring and play mark are drawn flat and turned with the front, about 0.8 as wide as high,
+as the car's own disc). A tap opens CarPlay. `cp_service.py` starts `cp_tile.py` from a copy in RAM and tells it when to show.
 
 * **No file of the car is written.** Copies in RAM are laid over the car's files with `mount --bind`; the factory
   sudoers let `meego` run `/bin/mount` and `/bin/umount`. A restart leaves nothing. Only seven files can ever be

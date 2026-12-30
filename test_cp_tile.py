@@ -361,7 +361,50 @@ def test_files():
     check('language event: 24 bytes, the language at 20', T.lang_payload(22)[20:] == b'\x16\0\0\0' and len(T.lang_payload(7)) == 24)
 
 
+def test_picture():
+    """The play mark lies in the turned front: measured in the finished picture, not in the code that draws it."""
+    try:
+        from PIL import Image, ImageChops, ImageDraw
+    except ImportError:
+        print('skip the picture: no Pillow for this Python')
+        return
+    import make_icon as M
+    k = 3                                                # the 109 px state, three times as large
+    x0, y0, x1, y1 = box = [k * v for v in (21, 20, 82, 89)]
+    im = M.tile(109 * k, box, M.BLUE).convert('RGB')
+    white = ImageChops.darker(ImageChops.darker(*im.split()[:2]), im.split()[2]).point(lambda v: 255 if v > 150 else 0)
+    ImageDraw.floodfill(white, (int(x0 + 0.5 * (x1 - x0)), (y0 + y1) // 2), 128)      # the play mark, without the ring
+    px = white.load()
+    pts = [(x, y) for x in range(im.size[0]) for y in range(im.size[1]) if px[x, y] == 128]
+    left, right = min(pts)[0], max(pts)[0]
+    col = lambda x: [q[1] for q in pts if q[0] == x]
+    top, low = min([q[1] for q in pts]), max([q[1] for q in pts])
+    high = low - top + 1.0
+    # an equal-sided mark with these round corners, then made narrower as the front itself is at that place
+    flat = (M.PLAY_H * 3 ** 0.5 + 2 * M.PLAY_R) / (2 * M.PLAY_H + 2 * M.PLAY_R)
+    turn = M.TURN * (x1 - x0) / float(y1 - y0) / (1 - 0.5 * 1.75 * M.LEAN)
+    ratio = (right - left + 1) / high
+    check('the play mark is as much narrower as the turned front is', abs(ratio / (flat * turn) - 1) < 0.045,
+          (ratio, flat * turn))
+    check('and clearly narrower than one that faces the viewer', ratio < 0.88 * flat, (ratio, flat))
+    rows = range(int(top + 0.2 * high), int(low - 0.2 * high))                         # without the round corners
+    edge = [min([q[0] for q in pts if q[1] == y]) for y in rows]
+    check('its left edge is parallel to the front\'s upright edges', max(edge) - min(edge) <= 1, edge)
+    tip = sum(col(right)) / float(len(col(right)))
+    mid = sum(col(left)) / float(len(col(left)))
+    slope = (tip - mid) / (right - left)
+    up, down = -M.LEAN * (y1 - y0) / (x1 - x0), 0.75 * M.LEAN * (y1 - y0) / (x1 - x0)
+    check('its axis runs between the front\'s top and bottom edges', up < slope < down, (up, slope, down))
+    far = 1 - 1.75 * M.LEAN
+    seen = lambda u: x0 + (x1 - x0) * u * far / (u * far + 1 - u)      # a place across the flat front, in perspective
+    ring = [x for x in range(int(x0 + 0.08 * (x1 - x0)), left) if px[x, int(mid)] == 255][0]
+    want = seen(M.MARK_X - 0.315 * M.TURN)
+    check('the ring is a circle made narrower with the front', abs(ring - want) <= k, (ring, want))
+    check('the front gets smaller to the far side as the car\'s icons do', 0.83 < far < 0.89, far)
+
+
 test_files()
+test_picture()
 test_say()
 test_tile()
 test_log()

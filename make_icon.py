@@ -65,25 +65,38 @@ def _ramp(size, stops):
     return im.resize((size, size))
 
 
+# The front is a plate a little wider than high, turned away on its left: TURN = its height / its width, flat. Everything
+# on it (corners, rim, ring, play mark) is drawn flat with true circles and then made narrower with it. As a square it was
+# hardly narrower than high in the picture, so the marks seemed to face the viewer; the car's own disc is about 0.8.
+TURN = 0.86
+LEAN = 0.08                      # how much shorter the far edge is, above (below: 0.75 of it); the car's radios: 0.86 in all
+# The play mark, flat, in parts of the front's height: left edge, half height, corner radius. Three equal sides: a longer
+# one, made narrower by the turn, is again the mark everyone knows from the front.
+PLAY_X, PLAY_H, PLAY_R = 0.408, 0.162, 0.030
+PLAY_LONG = PLAY_H * math.sqrt(3)
+MARK_X = 0.485                   # the ring's middle
+
+
 def _symbol(n, grow=0.0):
     """The mark on the front: a ring, open to the right, and a play mark that points out of the opening."""
     im = Image.new('L', (n, n), 0)
     d = ImageDraw.Draw(im)
-    c, r, w = 0.485 * n, (0.315 + grow) * n, (0.082 + 2 * grow) * n
+    c, r, w = MARK_X * n, (0.315 + grow) * n, (0.082 + 2 * grow) * n
     a = 36                                               # degrees the ring is open above and below the middle
     d.arc([c - r, 0.5 * n - r, c + r, 0.5 * n + r], a, 360 - a, fill=255, width=int(w))
     for s in (-1, 1):                                    # round ends
         x, y = c + (r - w / 2) * math.cos(math.radians(a)), 0.5 * n + s * (r - w / 2) * math.sin(math.radians(a))
         d.ellipse([x - w / 2, y - w / 2, x + w / 2, y + w / 2], fill=255)
-    q = 0.030 * n                                        # the play mark's round corners
-    x0, x1, h = 0.425 * n, 0.735 * n, 0.165 * n
+    q = PLAY_R * n                                       # the play mark's round corners
+    x0, x1, h = PLAY_X * n, (PLAY_X + PLAY_LONG) * n, PLAY_H * n
     pts = [(x0, 0.5 * n - h), (x1, 0.5 * n), (x0, 0.5 * n + h)]
     q += grow * n
     d.polygon(pts, fill=255)
     d.line(pts + pts[:2], fill=255, width=int(2 * q), joint='curve')
     for x, y in pts:
         d.ellipse([x - q, y - q, x + q, y + q], fill=255)
-    return im
+    # narrower about the ring's middle, as the plate is
+    return im.transform((n, n), Image.AFFINE, (1 / TURN, 0, c - c / TURN, 0, 1, 0), Image.BICUBIC)
 
 
 SILVER = {'face': ((0, (252, 252, 252)), (.45, (205, 205, 206)), (.72, (150, 150, 152)), (1, (188, 188, 190))),
@@ -102,14 +115,15 @@ def tile(size, box, look, glow=0.0):
     ss = 6
     s, n = size * ss, 720
     x0, y0, x1, y1 = [v * ss for v in box]
-    lean = 0.055 * (y1 - y0)                              # the far (left) edge is that much shorter, above and below
+    lean = LEAN * (y1 - y0)                               # the far (left) edge is that much shorter, above and below
     quad = ((x0, y0 + lean), (x1, y0), (x1, y1), (x0, y1 - 0.75 * lean))
     clear = Image.new('L', (n, n), 0)
 
     def block(inset):
-        m = clear.copy()
-        ImageDraw.Draw(m).rounded_rectangle([inset, inset, n - 1 - inset, n - 1 - inset], radius=0.2 * n - inset, fill=255)
-        return m
+        wide = int(round(n / TURN))
+        m = Image.new('L', (wide, n), 0)
+        ImageDraw.Draw(m).rounded_rectangle([inset, inset, wide - 1 - inset, n - 1 - inset], radius=0.2 * n - inset, fill=255)
+        return m.resize((n, n), Image.BICUBIC)
     # the front, flat
     face = _ramp(n, look['face'])
     rim = ImageChops.subtract(block(0), block(13))
