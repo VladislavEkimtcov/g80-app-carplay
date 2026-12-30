@@ -97,7 +97,7 @@ Its mute is separate from its volume, and easy to miss [S]:
 * **By D-Bus:** AppVR's `Turn Guidance On` / `Off` is the signal `com.MnSOFT.NaviVRComm.FROM_VR_TO_NAVI` with the bytes
   `03 01` / `03 00` on the session bus. AppNavi changes both mutes, logs and saves at once (emulator). CarPlay does not
   send it.
-* The map screen itself does not open in the emulator ([43](43_carplay_hud_relay.md) §4.1), so the button was not pressed
+* The map screen itself did not open in the emulator then ([43](43_carplay_hud_relay.md) §4.1a, solved 2026-12-30), so the button was not pressed
   there: its code runs the same routine that logs [S].
 * **`Mute Navigation Guidance`** is a fixed 10 s: UISM starts a single timer (`TimerManager::TimeoutNaviTTSMute`, 10 000 ms, in the
   code, no setting for it) when MUTE is pressed while guidance speaks, and the setting's own text says "will mute guidance for

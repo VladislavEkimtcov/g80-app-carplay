@@ -147,7 +147,13 @@ AppNavi: it relies on the reboot. So the failing piece is the **boot-time** path
 (`0x808170e`, reads `/etc/mtab` for `mmcblk`) and whatever else `IsMMCValid` needs at start-up
 (`+0x1730`, the vtable check with argument `0xe`). `/etc/mtab` → `/proc/self/mounts` does list
 `/dev/mmcblk0p1 /navi`; the mount is done by udev rule `20-sdcard.rules` on the coldplug `add`, so a
-mount that lands after UISM's check is the next suspect (not verified).
+mount that lands after UISM's check was the next suspect.
+
+**Solved (2026-12-30): it was the emulator, not the card.** The flag `+0x1730` is "navigation fitted", bit `0x1` of the system
+variant in the MICOM's `0204` answer, and `micom_sim`'s default answer leaves it out. With a variant that has this
+bit (among others; `g80emu run ... --micom "--sysopt <hex>"`, bytes 2 to 5) UISM shows the Navigation tile and MAP opens the map. The map window then stayed empty
+because of two faults in the emulator's graphics stand-in (g80-platform `emulator/SHIMS.md`, R7), corrected the same day. With both
+the emulator draws the real map, and AppNavi sends the speed limits, also with CarPlay in front.
 
 ### 4.1b Measured in the car (Excursion 18, 2026-12-07: two city drives, docs/44)
 
@@ -496,7 +502,7 @@ Bar vs distance in the car: about ceil(feet / 150), capped at `A` (900 ft → 6,
 
 Real AppNavi from the car's map SD card, with the R7/R13/R14 shims; tools in SHIMS 5.11.
 
-* **AppNavi guides in the emulator.** The map screen is still blocked (§4.1a), but a destination can be given the way the iBox does (Bluelink "send to car"): MOSTManager's `/navigation` emits `onSearchRoute(QDBusVariant (yqyiis))` with optype 6 (`METHOD_STARTRESULTACK`), sender handle, target 1-3, lat/lon in degrees × 10⁷ and a name. AppNavi's slot (`0x8092ca0` in the unpacked build) checks optype 6 and plans the route: TTS "The route guidance will start now", `SetSearchRoute` back with optype 13. The stand-in `fake_most.py` takes over the bus name from the real MOSTManager. Frames:
+* **AppNavi guides in the emulator.** The map screen was still blocked then (§4.1a, solved 2026-12-30), but a destination can be given the way the iBox does (Bluelink "send to car"): MOSTManager's `/navigation` emits `onSearchRoute(QDBusVariant (yqyiis))` with optype 6 (`METHOD_STARTRESULTACK`), sender handle, target 1-3, lat/lon in degrees × 10⁷ and a name. AppNavi's slot (`0x8092ca0` in the unpacked build) checks optype 6 and plans the route: TTS "The route guidance will start now", `SetSearchRoute` back with optype 13. The stand-in `fake_most.py` takes over the bus name from the real MOSTManager. Frames:
   `115#09000000000A00F0` (search running, from `g_bRunningRP`), then `115#02000006000020F0` / `02000000000020F0` (not on the route; b3 = 0 when the route lies straight ahead of the car's heading), and `0x506` comes alive (`270C170000000500`).
 * **Blocker for driving the route: AppNavi ignores `gps_sim`'s position (SHIMS H14).**
   * Position stays at its start value. That value is read from `UserData/NA/ConfigMap.dat` (offset 20, 1/360000°, CRC-16/XMODEM), or is AppNavi's default (42.274686, −83.625311) when the file is missing.
