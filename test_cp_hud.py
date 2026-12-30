@@ -246,6 +246,42 @@ def t_facts():
     r.stop()
 
 
+def t_map_limit():
+    """AppNavi's speed limit (0x1E5) is noted and never written; without the map card the record says why there is none."""
+    prof = H.load_profile([os.path.join(HERE, 'hud_profile.txt')])
+    check(0x1E5 in H.rx_ids(prof), 'the relay listens to 0x1E5')
+    car = H.bytes_from_hex('FFF01F0F030F991E')                 # Excursions 18 and 20
+    check([H.limit_mph(H.bytes_from_hex(x)) for x in ('FFF01F0F030F991E', 'FFF01F0F030F9919', 'FFFC1F0FF30FFFFF', '00')]
+          == [30, 25, None, None], 'the car\'s frames: 30, 25, no limit, short')
+    r, sink, clk, logs = relay(prof)
+    r.map_card = True
+    r.on_iap2(H.MSG_MANEUVER, H.build_maneuver(1, 2))
+    r.on_iap2(H.MSG_UPDATE, H.build_update(1, [1], 300, '0.2', 1))
+    n = len(sink.frames)
+    for x in (car, car, H.bytes_from_hex('FFF01F0F030F9919')):
+        sink.inbox.append((0x1E5, x))
+        clk.t += 1
+        r.tick()
+    check((r.limit, r.limits) == (25, 3) and not r.yielded and len(sink.frames) == n, 'noted: no yield, nothing sent')
+    check([x for x in r.facts if 'speed limit' in x][0].endswith('maps: yes') and 'map card in the slot: yes' in r.facts[0]
+          and len([x for x in r.facts if 'speed limit' in x]) == 1, 'said once: %r' % list(r.facts))
+    check('speed limit 25, last 0x1E5 0.0 s ago, 3 with a limit' in r.dump_text(), 'in the dump')
+    sink.inbox.append((0x1E5, H.bytes_from_hex('FFFC1F0FF30FFFFF')))
+    r.tick()
+    check(r.limit is None and r.limits == 3, 'no limit: gone')
+    r.on_iap2('end', [])
+    r.stop()
+    check(0x1E5 not in [f[1] for f in sink.frames] and 0x1E5 not in r.foreign and 0x1E5 not in r.on_bus,
+          'never written, not at the end either')
+    r, sink, clk, logs = relay(prof)
+    r.map_card = False
+    r.on_iap2(H.MSG_MANEUVER, H.build_maneuver(1, 2))
+    check('map card in the slot: no, so no speed limit' in r.facts[0] and len(r.facts) == 2, 'no map card: %r' % list(r.facts))
+    r.stop()
+    prof['limit_id'] = 0
+    check(0x1E5 not in H.rx_ids(prof), 'limit_id=0: not listened to')
+
+
 def t_profile():
     import tempfile
     d = tempfile.mkdtemp()
@@ -452,7 +488,8 @@ def t_relay_yield():
     clk6.t += 1
     r6.tick()
     check(not r6.yielded and r6.overwritten == 1, 'yield_to_navi=0: old behaviour')
-    check(H.rx_ids(H.load_profile([])) == [0x115, 0x506, 0x123, 0x56E], 'listens to 0x115, 0x506, 0x123 and the speed 0x56E')
+    check(H.rx_ids(H.load_profile([])) == [0x115, 0x506, 0x123, 0x56E, 0x1E5],
+          'listens to 0x115, 0x506, 0x123, the speed 0x56E and the limit 0x1E5')
 
 
 def t_relay_arrival():
@@ -1211,7 +1248,7 @@ def t_cp_tp():
 
 
 def main():
-    for t in (t_parse, t_kinds, t_distance, t_model, t_encoder, t_facts, t_profile, t_relay, t_relay_other_sender, t_relay_yield, t_relay_arrival, t_relay_user_clear,
+    for t in (t_parse, t_kinds, t_distance, t_model, t_encoder, t_facts, t_map_limit, t_profile, t_relay, t_relay_other_sender, t_relay_yield, t_relay_arrival, t_relay_user_clear,
               t_relay_sink_failures, t_demo, t_extras_encoder, t_relay_extras, t_relay_speed_bar, t_relay_bar_appears, t_road_fallback, t_maneuver_phrase, t_cp_tp,
               t_x6_hook, t_hud_sim_x15):
         try:

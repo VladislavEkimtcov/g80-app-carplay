@@ -1242,6 +1242,7 @@ def hud_relay():
         street = cp_hud.TpHelper(log=A.log) if prof.get('street') else None   # next street on the HUD (cp_tp.py)
         relay = cp_hud.Relay(lambda: cp_hud.CanSocket(iface, cp_hud.rx_ids(prof)), prof, metric=common.env_str('HUD_METRIC', '0') == '1',
                              log=A.log, street=street)
+        relay.map_card = os.path.exists(common.env_str('MAP_APP', '/navi/Bin/AppNavi'))
         relay.run_timer()
         A.log('hud: relay on (%s)' % iface)
         return relay

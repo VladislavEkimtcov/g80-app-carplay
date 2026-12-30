@@ -303,7 +303,7 @@ Inputs from the builder: `(scratch, GS, dist = [R+0x19fc], 2, 1, out, 8)` (`0x81
   speed conversion factor (5/8, not the exact km/h→mph 0.6214 — protocol units, not physics).
 * Other bytes: bit-merges of the args and `M+0x1914` over the same tables as 0x123.
 
-#### 0x1E5 encoder `0x8215590` — current road [code, partial]
+#### 0x1E5 encoder `0x8215590` — current road [code, partial; corrected in §4.1o: it is the speed limit sign]
 
 * Kind byte arg: `0xFF` → whole frame invalid (b1-2 = 0xFFFF path); special kinds `0x90`, `0xE1`, `0x7F`,
   `0xE2` set distinct defaults and log (road-class codes; log strings at `0x83B07B8`-family).
@@ -958,6 +958,47 @@ the `FF` rule against the car's own log.
 **Car check, next drive:** no bar after a turn when the next one is far. That the HUD hides the bar on `FF` follows from the owner's
 view of the built-in navigation, which sends it with `43`/`46` and `70`/`72`; the relay's exits, keeps and slight turns send `FF` with a near arrow (`0D`/`11`).
 
+### 4.1o The speed limit: whose it is, when it comes, and why a CarPlay card shows none (2026-12-30)
+
+**The limit needs the map card in the slot.** `0x1E5` is written by AppNavi and by nobody else we know, and AppNavi is a program *on the
+map card* (`/navi/Bin/AppNavi`). A card that holds only the Apps takes the map card's place: no AppNavi, no `0x1E5`, no limit on the HUD or
+the cluster, whatever the relay does.
+
+* [car] Three phone-guided drives with an Apps card in the slot, together about 18 minutes with turns: the relay heard **not one** `0x115` /
+  `0x506` of AppNavi (`other senders 0 distinct`). With the map card in the slot AppNavi's idle `08` came about once a second while turning (§4.1i).
+* [car] With the map card: `0x1E5` came in every drive captured, with a route (three changes in 10 minutes, one in 3 minutes) and without one.
+* [code] The relay writes no `0x1E5` and nothing AppNavi reads back, so it cannot suppress it. Excursion 23 showed the limit with `0x115`,
+  `0x123` and `0x506` frames on the bus beside it.
+
+**Where it comes from [code, the car's own build]:** at every position update `CRGMan::GetSpeedLimit` (`libiEngine2.so` `0x369190`) reads the limit
+of the road the position is matched to (km/h, one byte of the link; 0 = none), whether there is a route or not, also while a route is being
+computed. It becomes the sign record (`RGData+0x5bc` sign, `+0x5bd` limit, `+0x5d6` over the limit), which `InitRgData` empties before every
+update, so AppNavi never keeps an old limit: on a road without one it sends "no limit" by itself. The builder `0x8104810` runs on new engine data; no check for
+"the map is on the screen" was found on that way [code]. **Not yet seen in the car: the limit while CarPlay is on the screen** with the map card in.
+
+**The whole frame** (encoder `0x8215520`, run under emulation; it gives the car's frames byte for byte):
+
+| Case | Frame |
+| :-- | :-- |
+| no limit | `FFFC1F0FF30FFFFF` |
+| US limit, 30 mph | `FFF01F0F030F991E` (b7 = km/h x 0.625, mph) |
+| the same, **driving faster than the limit** | `FFF41F0F030F991E` |
+| US school zone, 20 mph | `FFF01F0F030FA914` |
+| Canada, 80 km/h (metric) | `FFF01F0F030FB650` |
+
+So b1 bits 2-3 = over the limit (0 no, 1 yes, 3 no data), b6 = high nibble the kind of sign (`9` US, `A` US school zone, `B` Canada,
+`C` Canada school zone), low nibble country and unit (US mph `9`), b7 = the number.
+(§4.1c took the sign codes `0x90` / `0xE1` / `0x7F` / `0xE2` for road classes: they are US, Canada, US school zone, Canada school zone.)
+
+**Over the limit:** the engine sets the bit when the car's speed in km/h is above the limit (strictly, no tolerance). No capture has it: in all of them the
+car stayed at or under the limit. What the HUD or the cluster does with it (blink, colour, nothing) is not known. A spoken "Speed limit is 30 miles per
+hour" and "Be careful of speeding" are in the map card's English phrase file, which is shared with other countries (speed cameras, "safe-driving
+zones"); that the US build ever says them for an ordinary limit is not shown, and no capture or log of ours has it.
+
+**The relay (after 1.12.0)** listens to `0x1E5` (`limit_id`, 0 = not) and never writes it. `guidance_last.txt` says whether the map card was in the slot and
+whether a limit came (`speed limit from the built-in maps: yes`); the "Clear navi arrow" dump has the last one. No repeat of AppNavi's limit: nothing hides
+it as far as we know, and a repeated one could be a stale one. Test: `t_map_limit`.
+
 ### 4.2 Not known yet
 
 * The HUD icon for the engine kinds not yet drawn (left exit `12`, keeps `A1`/`A2`, the far forms
@@ -968,9 +1009,9 @@ view of the built-in navigation, which sends it with `43`/`46` and `70`/`72`; th
   first phone session (`hud: maneuver … type n`).
 * ~~Whether the **cluster** draws the relay's `0x115`~~: no arrows at all; it shows the trip (`0x506`),
   §4.1j. The next street `F0` shows on the HUD.
-* Which display draws the speed limit (`0x1E5` b7), whether the HUD reads `0x123` b7 as its approach
-  bar, and whether the cluster's trip view takes a `0x506` sent by the relay (§4.1j, §7).
-  Excursion 23 (docs/51, parked check card, built 2026-12-12) asks all three, and the street name with the HUD on.
+* What the HUD and the cluster do with "over the limit" in `0x1E5` (§4.1o), and whether the limit goes on coming while CarPlay is on the screen.
+* ~~Which display draws the speed limit (`0x1E5` b7)~~: both (§4.1j). ~~Whether the HUD reads `0x123` b7 as its approach
+  bar, and whether the cluster's trip view takes a `0x506` sent by the relay~~: yes to both (Excursion 23, §4.1j).
 * ~~Whether the HUD needs `0x123`/`0x1E5`/`0x506` too~~: no, it draws `0x115` alone (§4.1i).
 * ~~Idle heading frames from AppNavi while the relay shows an arrow~~: they come, one a second while
   turning (§4.1i); the relay re-sends its arrow. How long the HUD shows AppNavi's `08` in between is
@@ -1041,7 +1082,7 @@ LaneGuidanceInformation 4.
 | next street name (HUD) | CAN-TP `0x49B` `F0` (UTF-16LE) | `0x5202` 4 AfterManeuverRoadName (`0x5201` 3 CurrentRoadName is the road you are on) | **done 2026-12-13** (§4.1l, `cp_tp.py`): D-Bus `LgeDBus_CANTPSendMsg`, as Excursions 22/23 did; the HUD shows it, the cluster does not. The identification's route-guidance component declares no `MaxAfterManeuverRoadNameLength` (param 30 sub-ids 2-8), so whether the phone sends names at all is for the first logged drive to show |
 | trip: distance and time to the destination (cluster) | `0x506` (§4.1j) | `0x5201` 7 DistanceRemaining (m), 6 TimeRemainingToDestination (s), 5 EstimatedTimeOfArrival | **done 2026-12-13** (§4.1l): the cluster drew the Excursion 23 frame as 12.3 mi, 1:37 |
 | destination name | CAN-TP `F4` (a `00` after the opcode) | `0x5201` 4 DestinationName | yes, but AppNavi sends an empty `F4` every second (all captures), which would overwrite it; not useful yet |
-| speed limit | `0x1E5` b7 (mph) | **none**: no iAP2 parameter carries a speed limit | no; AppNavi keeps sending it without a route and it shows on the HUD and the cluster (Excursion 23), so the relay leaves `0x1E5` alone |
+| speed limit | `0x1E5` b7 (mph) | **none**: no iAP2 parameter carries a speed limit | no; AppNavi sends it, with or without a route, and it shows on the HUD and the cluster (Excursion 23), **but only with the map card in the slot** (§4.1o). The relay leaves `0x1E5` alone |
 | lane guidance | none known (no lane frame in any capture) | `0x5204` + `0x5201` 16-18 | no car frame to send it in |
 | arrived | `0x115` `03` | `0x5201` 1 state 2, or `arrive` type at 0 m | **done**, with AppNavi's 3 s timing (§4.1j) |
 

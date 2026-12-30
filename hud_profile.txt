@@ -67,7 +67,9 @@ trip=1
 # The phone's next street on the HUD: CAN-TP 0x49B F0 through the micom manager (cp_tp.py as meego); the
 # HUD drew it in Excursions 22 and 23, the cluster does not show it. 0 = not sent.
 street=1
-# The speed limit (0x1E5) is AppNavi's: it showed on the HUD and the cluster, and CarPlay has none.
+# The speed limit (0x1E5) is AppNavi's: it showed on the HUD and the cluster, and CarPlay has none. AppNavi runs only
+# with the map card in the slot (docs/43 4.1o). The relay listens for the record and never writes it. 0 = does not listen.
+limit_id=0x1E5
 
 repeat_s=0                # 0 = only on change, as AppNavi
 min_gap_ms=200

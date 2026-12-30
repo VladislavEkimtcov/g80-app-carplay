@@ -482,9 +482,10 @@ NAVI_IDLE_KINDS = (0x08, 0x01)
 
 
 def rx_ids(prof):
-    """The CAN ids the relay listens to: those it writes (AppNavi writes them too) and AppNavi's 0x506."""
+    """The CAN ids the relay listens to: those it writes (AppNavi writes them too), AppNavi's 0x506 and 0x1E5
+    (its speed limit, never written by us) and the car's speed."""
     out = [prof['tbt_id']]
-    for k in ('eta_id', 'approach_id', 'speed_id'):
+    for k in ('eta_id', 'approach_id', 'speed_id', 'limit_id'):
         if prof.get(k) and prof[k] not in out:
             out.append(prof[k])
     return out
@@ -509,6 +510,7 @@ PROFILE_DEFAULTS = {
     'approach_id': 0x123,     # HU_CLU_PE_07: b7 = the HUD's approach bar (Excursion 23); 0 = not sent
     'trip': 1,                # 1 = the trip on the cluster in eta_id (0x506, Excursion 23); 0 = not sent
     'street': 1,              # 1 = the next street on the HUD (CAN-TP F0 through cp_tp.py); 0 = not sent
+    'limit_id': 0x1E5,        # AppNavi's speed limit: listened to for the record, never written; 0 = not
     'speed_id': 0x56E,        # vehicle speed, b0 km/h, on change (docs/49 2.2): the approach bar counts the
                               # phone's distance down between its updates (owner, 2026-12-16); 0 = off
 }
@@ -762,6 +764,12 @@ def decode_115(data):
         b[0], (b[1] << 8) | b[2], b[3], (b[4] << 8) | b[5], b[6], b[7] >> 4, b[7] & 0xF)
 
 
+def limit_mph(data):
+    """The posted limit in AppNavi's 0x1E5 (b7, mph on this car: Excursion 23), None = no limit (b7 FF)."""
+    b = bytearray(data)
+    return b[7] if len(b) >= 8 and 0 < b[7] < 0xFE else None
+
+
 def decode(can_id, data):
     """can_sim.py decoder hook: names the HUD/cluster frames of docs/39 + docs/43."""
     names = {0x115: 'HU_CLU_PE_02 (TBT)', 0x123: 'HU_CLU_PE_07', 0x1E5: 'HU_CLU_PE_11',
@@ -947,6 +955,11 @@ class Relay(object):
         self.speed_id = self.p.get('speed_id') or 0
         self.speed_kmh = None        # the car's last 0x56E (sent on change only: it holds until the next)
         self.speed_at = None
+        self.limit_id = self.p.get('limit_id') or 0
+        self.limit = None            # AppNavi's last speed limit (0x1E5), only listened to: it draws it itself
+        self.limit_at = None         # when its last 0x1E5 came (None: none heard)
+        self.limits = 0              # 0x1E5 frames with a limit
+        self.map_card = None         # the maps' card is in the slot (x15_live): without it no AppNavi, no speed limit
         self.odo_m = 0.0             # meters driven, the integral of speed_kmh up to speed_at
         self.dr = None               # the bar's count-down: see _reckon
         self.approach = None         # (maneuver, approach length) once its bar has started: see _approach
@@ -1130,13 +1143,30 @@ class Relay(object):
         if f == self.fact:
             return
         self.fact = f
-        now = self.clock()
-        self.t0 = self.t0 or now
         text = 'guidance from %s, supports route guidance: %s, route: %s, maneuvers: %s' % (
             '"%s"' % f['source'] if 'source' in f else 'an app without a name', f.get('supports', 'not said'),
             ROUTE_STATES.get(f.get('state'), f.get('state', 'not said')), f['maneuvers'] and 'yes' or 'none yet')
+        if not self.facts and self.map_card is not None:
+            self._fact('map card in the slot: %s' % ('yes' if self.map_card else
+                                                     'no, so no speed limit from the built-in maps'))
+        self._fact(text)
+
+    def _fact(self, text):
+        now = self.clock()
+        self.t0 = self.t0 or now
         self.facts.append('%8.2f %s' % (now - self.t0, text))
         self.log('hud: ' + text)
+
+    def _limit(self, data):
+        """AppNavi's 0x1E5: noted, never sent, repeated or changed by us (docs/43 section 4.1o)."""
+        limit = limit_mph(data)
+        self.limit_at = self.clock()
+        self._note('bus %03X %s (speed limit of the built-in maps: %s)' % (self.limit_id, hexs(data), limit or 'none'))
+        if limit is not None:
+            self.limits += 1
+            if self.limits == 1:
+                self._fact('speed limit from the built-in maps: yes')
+        self.limit = limit
 
     def _frames(self, g):
         """The frames for <g>; where we have nothing to show, AppNavi's own last frame where we saw one (so
@@ -1192,6 +1222,9 @@ class Relay(object):
             if self.speed_id and can_id == self.speed_id:
                 if len(data) >= 1:
                     self._speed(bytearray(data)[0])
+                continue
+            if self.limit_id and can_id == self.limit_id:
+                self._limit(data)
                 continue
             eta = can_id == self.p.get('eta_id') and len(data) >= 1
             if can_id not in self.managed:
@@ -1429,6 +1462,8 @@ class Relay(object):
                'built-in navigation guides: %s (0x115 %s, 0x506 %s), resume at: %s, yields %d' % (
                    self.yielded, self.navi_115, self.navi_eta,
                    '-' if self.resume_at is None else '%.1f s' % (self.resume_at - now), self.yields),
+               'built-in maps: map card in the slot %s; speed limit %s, last 0x1E5 %s, %d with a limit' % (
+                   {None: 'unknown', True: 'yes', False: 'no'}[self.map_card], self.limit or 'none', ago(self.limit_at), self.limits),
                'phone: %d messages; last 0x5201 %s, last 0x5202 %s; active seen %s' % (
                    self.updates, ago(self.last_phone_at.get(MSG_UPDATE)), ago(self.last_phone_at.get(MSG_MANEUVER)),
                    self.active_seen),
@@ -1471,9 +1506,9 @@ class Relay(object):
 
     def stats(self):
         return ('hud frames sent %d, errors %d, phone updates %d, other senders %d distinct, re-sent %d, '
-                'yielded to navi %d%s, streets %d' % (self.sent, self.errors, self.updates, len(self.foreign_seen),
+                'yielded to navi %d%s, streets %d, map speed limits %d' % (self.sent, self.errors, self.updates, len(self.foreign_seen),
                                                       self.overwritten, self.yields, ' (now)' if self.yielded else '',
-                                                      self.streets))
+                                                      self.streets, self.limits))
 
 
 # ------------------------------------------------------------------ iAP2 message builders (sim + tests)
