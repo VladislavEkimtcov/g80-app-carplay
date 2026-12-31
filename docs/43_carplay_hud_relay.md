@@ -980,7 +980,8 @@ the cluster, whatever the relay does.
 of the road the position is matched to (km/h, one byte of the link; 0 = none), whether there is a route or not, also while a route is being
 computed. It becomes the sign record (`RGData+0x5bc` sign, `+0x5bd` limit, `+0x5d6` over the limit), which `InitRgData` empties before every
 update, so AppNavi never keeps an old limit: on a road without one it sends "no limit" by itself. The builder `0x8104810` runs on new engine data; no check for
-"the map is on the screen" was found on that way [code]. **Not yet seen in the car: the limit while CarPlay is on the screen** with the map card in.
+"the map is on the screen" was found on that way [code]. **Seen in the car 2026-12-30 [car]: with the map program and maps on
+the card in the slot, the limit stays on the HUD while CarPlay is on the screen**, with an Apple Maps route running (1.12.1; 351 s, two different limits).
 
 **The whole frame** (encoder `0x8215520`, run under emulation; it gives the car's frames byte for byte):
 
@@ -996,7 +997,7 @@ So b1 bits 2-3 = over the limit (0 no, 1 yes, 3 no data), b6 = high nibble the k
 `C` Canada school zone), low nibble country and unit (US mph `9`), b7 = the number.
 (§4.1c took the sign codes `0x90` / `0xE1` / `0x7F` / `0xE2` for road classes: they are US, Canada, US school zone, Canada school zone.)
 
-**Over the limit:** the engine sets the bit when the car's speed in km/h is above the limit (strictly, no tolerance). No capture has it: in all of them the
+**Over the limit:** the engine sets the bit when the car's speed in km/h is above the limit (strictly, no tolerance). **Seen on the bus in the car 2026-12-30 [car]** (`FFF41F0F030F99` + mph), with the map and with CarPlay in front. No earlier capture has it: in those the
 car stayed at or under the limit. What the HUD or the cluster does with it (blink, colour, nothing) is not known. A spoken "Speed limit is 30 miles per
 hour" and "Be careful of speeding" are in the map card's English phrase file, which is shared with other countries (speed cameras, "safe-driving
 zones"); that the US build ever says them for an ordinary limit is not shown, and no capture or log of ours has it.
