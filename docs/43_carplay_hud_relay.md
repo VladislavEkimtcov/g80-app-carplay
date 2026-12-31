@@ -1,6 +1,6 @@
 # 43. CarPlay turn arrows on the HUD / cluster — relay design and facts (2026-12-06)
 
-Goal: while CarPlay guides (Apple Maps, Google Maps; Waze not up to 5.24, a later update perhaps, §8), the head-up display and the cluster show the
+Goal: while CarPlay guides (Apple Maps, Google Maps; Waze since an update of December 2026, not up to 5.24, §8), the head-up display and the cluster show the
 turn arrow and the distance, as they do for the built-in maps. Builds on `docs/39` (the HU→HUD path) and
 `docs/41` (the cluster path, emulator `can0`). Status per part in §6.
 
@@ -1097,10 +1097,10 @@ Next: a phone drive with the CarPlay card's log (`hud: maneuver … type n`), to
 whether road names come; then the relay sends `0x123` and `0x506`, plus `F0` through the MICOM. Each new
 frame goes to a parked check card first, as Excursion 20 did for `0x115`. That card is Excursion 23 (docs/51).
 
-## 8. Waze: no guidance for the car up to 5.24; a newer one reported (2026-12-29)
+## 8. Waze: no guidance for the car up to 5.24; arrows with a newer one (2026-12-30)
 
-**Reported by a user, not yet measured with this relay (2026-12-29):** an App Store update of Waze from December 2026 brings its guidance to the car's HUD. Which version, and
-what of it arrives (arrow, distance, street), is not known. The rest of this section is about versions up to 5.24.
+**Seen on our car (owner, 2026-12-30): with a current App Store version of Waze its turn arrows show through this relay**, with nothing made for Waze. The version number was
+not noted, and whether distance and street name come as well has not been reported. The rest of this section is about versions up to 5.24.
 
 **Waze up to 5.24 gives a CarPlay car no turn-by-turn data at all:** no street names, no arrows, no distances. The relay has
 nothing to pass on, and nothing on our side can change that. Found by other projects; not yet measured in our car.
