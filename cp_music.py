@@ -32,6 +32,9 @@ import cp_tp  # noqa: E402
 OURS = cp_snd.OURS
 CAR_LOG = '/log_data/log/log.log'
 PLAYER = 'exec aplay -q -D %s -t raw -f S16_LE -r 48000 -c 2 --buffer-time=120000 --period-time=20000'
+# the launcher's player for stereo music, if the unit has one: it follows the driver's choice in the car's Surround Sound screen
+# (g80-platform specs/30_launcher.md section 14). It reads the same sound and ends the same way.
+MUSIC_PLAYER = 'g=/usr_data/g80/launcher/g80-sound; [ -x $g ] && exec $g -D %s; ' + PLAYER
 VOICE_DEV = 'plughw:0,0'                # where the car's own prompts play
 PCM_48K_STEREO = 0x8000                  # the AirPlay audioFormat bit
 # sources that speak over the driver's own for a moment and then hand back (TTS, traffic, VR; 0xFE = mute)
@@ -1205,7 +1208,7 @@ def make(cpaudio, dev='hw:0,1', pause=None, can=None, log=None, hold_s=15.0, out
         return None
     box = []
     snd = LineProc('cp_snd', cmd[0], cmd[1], lambda s: box[0].on_snd(s), log)
-    audio = LineProc('cpaudio', [cpaudio, '--player', player or PLAYER % dev,
+    audio = LineProc('cpaudio', [cpaudio, '--player', player or MUSIC_PLAYER % (dev, dev),
                                  '--voice-player', voice_player or PLAYER % VOICE_DEV], None, lambda s: box[0].on_audio(s),
                      log, os.path.join(outdir, 'cpaudio.err') if outdir else None)
     r = Relay(snd, audio, source or SourceLog(), pause, can, log, hold_s=hold_s, on=on, navi=navi, voice=voice, level=level)
